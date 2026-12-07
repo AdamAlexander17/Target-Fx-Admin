@@ -713,8 +713,8 @@ const BrokerModal: React.FC<BrokerModalProps> = ({
       brokerRightsService.syncBrokerRights(brokerId, rightIds),
     {
       onSuccess: () => {
+        // The broker list is refreshed once by handleSubmit after all syncs finish.
         queryClient.invalidateQueries(['broker-rights'])
-        queryClient.invalidateQueries(['brokers']) // Ensure broker list updates
         toast.success('Broker permissions updated successfully!')
       },
       onError: (error: any) => {
@@ -728,16 +728,11 @@ const BrokerModal: React.FC<BrokerModalProps> = ({
     ({ brokerId, groupIds }: { brokerId: number; groupIds: number[] }) =>
       brokerGroupMappingService.syncBrokerGroups(brokerId, groupIds),
     {
-      onSuccess: async (result) => {
-        // Force invalidate and refetch to get updated data
-        await queryClient.invalidateQueries(['broker-groups'])
-        await queryClient.invalidateQueries(['brokers'])
-        // Small delay to let backend DB sync, then refetch
-        setTimeout(() => {
-          queryClient.refetchQueries(['broker-groups'])
-          queryClient.refetchQueries(['brokers'])
-        }, 500)
-        
+      onSuccess: (result) => {
+        // Not awaited: waiting on refetches would keep the save spinner up.
+        // The broker list is refreshed once by handleSubmit after all syncs finish.
+        queryClient.invalidateQueries(['broker-groups'])
+
         if (result.hasConflicts) {
           toast.success(`Groups updated (${result.added} added, ${result.removed} removed, ${result.skipped} already existed)`, {
             duration: 4000
@@ -946,17 +941,20 @@ const BrokerModal: React.FC<BrokerModalProps> = ({
       // Then sync permissions and groups if broker exists or was just created
       const brokerId = broker?.id || result?.id
       if (brokerId) {
-        // Sync rights
-        await syncRightsMutation.mutateAsync({ 
-          brokerId: brokerId, 
-          rightIds: rightsToSync 
-        })
-        
-        // Sync groups (always sync, even if empty to handle removal)
-        await syncGroupsMutation.mutateAsync({
-          brokerId: brokerId,
-          groupIds: groupsToSync
-        })
+        // Rights and groups are independent, so sync them in parallel.
+        // Groups are always synced, even if empty, to handle removal.
+        await Promise.all([
+          syncRightsMutation.mutateAsync({
+            brokerId: brokerId,
+            rightIds: rightsToSync
+          }),
+          syncGroupsMutation.mutateAsync({
+            brokerId: brokerId,
+            groupIds: groupsToSync
+          })
+        ])
+        // Single, non-blocking refresh of the list with the final state
+        queryClient.invalidateQueries(['brokers'])
       }
     } catch (error) {
       // Error handling is done in the parent component and mutations

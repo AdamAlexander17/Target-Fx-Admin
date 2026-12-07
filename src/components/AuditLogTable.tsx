@@ -1,9 +1,50 @@
-import React from 'react'
+import React, { useMemo } from 'react'
 import Loader from './ui/Loader'
 import { motion } from 'framer-motion'
 import { AuditLog } from '../types'
 import { format } from 'date-fns'
+import type { ColumnOption } from '../hooks/useColumnSettings'
+import { usePinnedColumnOffsets, pinnedColumnClasses } from '../hooks/usePinnedColumnOffsets'
 
+// ---------------------------------------------------------------------------
+// Column definitions (every field of the AuditLog type)
+// ---------------------------------------------------------------------------
+
+export interface AuditLogColumnDef extends ColumnOption {
+  /** Field passed to onSort. Omit for non-sortable columns. */
+  sortField?: string
+  align?: 'left' | 'center' | 'right'
+  minWidth?: number
+  /** Allow text wrapping (long values). */
+  wrap?: boolean
+}
+
+export const AUDIT_LOG_COLUMNS: AuditLogColumnDef[] = [
+  { key: 'id', label: 'ID', defaultVisible: true, sortField: 'id', align: 'center', minWidth: 60 },
+  { key: 'username', label: 'User', defaultVisible: true, sortField: 'username', align: 'left', minWidth: 170 },
+  { key: 'action', label: 'Action', defaultVisible: true, sortField: 'action', align: 'center', minWidth: 190 },
+  { key: 'table_name', label: 'Table', defaultVisible: true, sortField: 'table_name', align: 'left', minWidth: 130 },
+  { key: 'record_id', label: 'Record ID', defaultVisible: true, sortField: 'record_id', align: 'center', minWidth: 90 },
+  { key: 'ip_address', label: 'IP Address', defaultVisible: true, sortField: 'ip_address', align: 'left', minWidth: 130 },
+  { key: 'created_at', label: 'Timestamp', defaultVisible: true, sortField: 'created_at', align: 'left', minWidth: 170 },
+  { key: 'changes', label: 'Changes', defaultVisible: true, align: 'left', minWidth: 280, wrap: true },
+  { key: 'user_id', label: 'User ID', defaultVisible: false, sortField: 'user_id', align: 'center', minWidth: 80 },
+  { key: 'user_email', label: 'User Email', defaultVisible: false, align: 'left', minWidth: 180 },
+  { key: 'user_agent', label: 'User Agent', defaultVisible: false, align: 'left', minWidth: 240 },
+  { key: 'new_values', label: 'New Values', defaultVisible: false, align: 'left', minWidth: 240, wrap: true },
+  { key: 'old_values', label: 'Old Values', defaultVisible: false, align: 'left', minWidth: 240, wrap: true },
+]
+
+const columnByKey = new Map(AUDIT_LOG_COLUMNS.map((c) => [c.key, c]))
+const DEFAULT_VISIBLE = AUDIT_LOG_COLUMNS.filter((c) => c.defaultVisible !== false).map((c) => c.key)
+const DEFAULT_PINNED = AUDIT_LOG_COLUMNS.filter((c) => c.defaultPinned).map((c) => c.key)
+
+const alignClass = (align?: 'left' | 'center' | 'right') =>
+  align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
+
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
 
 interface AuditLogTableProps {
   logs: AuditLog[]
@@ -11,9 +52,35 @@ interface AuditLogTableProps {
   onSort?: (field: string) => void
   currentSort?: { field: string; order: 'asc' | 'desc' }
   topContent?: React.ReactNode
+  /** Visible column keys in display order. Defaults to the built-in default set. */
+  visibleColumns?: string[]
+  /** Keys of visible columns pinned (sticky) to the left. */
+  pinnedColumns?: string[]
 }
 
-const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs, isLoading, onSort, currentSort, topContent }) => {
+const AuditLogTable: React.FC<AuditLogTableProps> = ({
+  logs,
+  isLoading,
+  onSort,
+  currentSort,
+  topContent,
+  visibleColumns = DEFAULT_VISIBLE,
+  pinnedColumns = DEFAULT_PINNED,
+}) => {
+  const columns = useMemo(
+    () => visibleColumns.map((k) => columnByKey.get(k)).filter((c): c is AuditLogColumnDef => Boolean(c)),
+    [visibleColumns]
+  )
+  const pinnedSet = useMemo(() => new Set(pinnedColumns), [pinnedColumns])
+  const pinnedInOrder = useMemo(() => columns.filter((c) => pinnedSet.has(c.key) && !c.locked).map((c) => c.key), [columns, pinnedSet])
+  const lastPinnedKey = pinnedInOrder[pinnedInOrder.length - 1]
+  const { offsets: stickyLeft, setHeaderRef } = usePinnedColumnOffsets(pinnedInOrder, [visibleColumns.join('|'), logs])
+
+  const pinnedCellStyle = (key: string): React.CSSProperties | undefined =>
+    pinnedSet.has(key) ? { left: stickyLeft[key] ?? 0 } : undefined
+  const pinnedHeadClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.head(key === lastPinnedKey) : '')
+  const pinnedBodyClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.body(key === lastPinnedKey) : '')
+
   const getActionChipClass = (action: string): string => {
     if (action.includes('CREATE') || action.includes('LOGIN')) return 'bg-green-50 text-green-700 border-green-100'
     if (action.includes('UPDATE')) return 'bg-blue-50 text-blue-700 border-blue-100'
@@ -37,13 +104,79 @@ const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs, isLoading, onSort, 
       .join(', ')
   }
 
+  const Muted = () => <span className="text-slate-300 text-xs">—</span>
+
+  const renderCell = (column: AuditLogColumnDef, log: AuditLog): React.ReactNode => {
+    switch (column.key) {
+      case 'id':
+        return <p className="text-xs font-semibold text-slate-900 tabular-nums">{log.id}</p>
+      case 'username':
+        return (
+          <>
+            <p className="text-xs font-semibold text-slate-900 truncate max-w-[220px]" title={log.username}>{log.username}</p>
+            {log.user_email && (
+              <p className="text-[11px] text-slate-500 truncate max-w-[220px]" title={log.user_email}>{log.user_email}</p>
+            )}
+          </>
+        )
+      case 'action':
+        return (
+          <span className={`inline-flex items-center justify-center w-44 px-2 py-1 rounded-full border text-[10px] font-semibold uppercase tracking-wide ${getActionChipClass(log.action)}`}>
+            {log.action.replace(/_/g, ' ')}
+          </span>
+        )
+      case 'table_name':
+        return <p className="text-xs text-slate-700 truncate max-w-[200px]" title={log.table_name}>{log.table_name}</p>
+      case 'record_id':
+        return <p className="text-xs text-slate-700 tabular-nums">{log.record_id}</p>
+      case 'ip_address':
+        return <p className="text-xs text-slate-700 tabular-nums truncate" title={log.ip_address}>{log.ip_address}</p>
+      case 'created_at':
+        return <p className="text-xs text-slate-700 whitespace-nowrap">{formatDate(log.created_at)}</p>
+      case 'changes':
+        return (
+          <div className="space-y-0.5 max-w-md">
+            {log.new_values && (
+              <div className="text-xs leading-snug">
+                <span className="font-semibold text-emerald-600">New: </span>
+                <span className="text-slate-600 line-clamp-2 break-words" title={formatValues(log.new_values)}>{formatValues(log.new_values)}</span>
+              </div>
+            )}
+            {log.old_values && (
+              <div className="text-xs leading-snug">
+                <span className="font-semibold text-red-600">Old: </span>
+                <span className="text-slate-600 line-clamp-2 break-words" title={formatValues(log.old_values)}>{formatValues(log.old_values)}</span>
+              </div>
+            )}
+            {!log.new_values && !log.old_values && <Muted />}
+          </div>
+        )
+      case 'user_id':
+        return log.user_id === null || log.user_id === undefined ? <Muted /> : <p className="text-xs text-slate-700 tabular-nums">{log.user_id}</p>
+      case 'user_email':
+        return log.user_email ? <p className="text-xs text-slate-700 truncate max-w-[240px]" title={log.user_email}>{log.user_email}</p> : <Muted />
+      case 'user_agent':
+        return log.user_agent ? <p className="text-xs text-slate-700 truncate max-w-[320px]" title={log.user_agent}>{log.user_agent}</p> : <Muted />
+      case 'new_values':
+        return log.new_values ? (
+          <p className="text-xs text-slate-600 line-clamp-2 break-words max-w-md" title={formatValues(log.new_values)}>{formatValues(log.new_values)}</p>
+        ) : (
+          <Muted />
+        )
+      case 'old_values':
+        return log.old_values ? (
+          <p className="text-xs text-slate-600 line-clamp-2 break-words max-w-md" title={formatValues(log.old_values)}>{formatValues(log.old_values)}</p>
+        ) : (
+          <Muted />
+        )
+      default:
+        return <Muted />
+    }
+  }
+
   if (isLoading) {
     return (
-      <div className={`backdrop-blur-xl rounded-xl border shadow-lg p-8 transition-colors ${
-        false 
-          ? 'bg-blue-800/80 border-blue-700/60' 
-          : 'bg-white/80 border-white/60'
-      }`}>
+      <div className="backdrop-blur-xl rounded-xl border shadow-lg p-8 transition-colors bg-white/80 border-white/60">
         {topContent && <div className="p-3 mb-3 border-b border-slate-300">{topContent}</div>}
         <Loader label="Loading audit logs..." />
       </div>
@@ -52,13 +185,9 @@ const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs, isLoading, onSort, 
 
   if (logs.length === 0) {
     return (
-      <div className={`backdrop-blur-xl rounded-xl border shadow-lg p-12 text-center transition-colors ${
-        false 
-          ? 'bg-blue-800/80 border-blue-700/60' 
-          : 'bg-white/80 border-white/60'
-      }`}>
+      <div className="backdrop-blur-xl rounded-xl border shadow-lg p-12 text-center transition-colors bg-white/80 border-white/60">
         {topContent && <div className="p-3 mb-3 border-b border-slate-300 text-left">{topContent}</div>}
-        <p className={'text-slate-500'}>No audit logs found</p>
+        <p className="text-slate-500">No audit logs found</p>
       </div>
     )
   }
@@ -66,160 +195,59 @@ const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs, isLoading, onSort, 
   return (
     <div className="bg-white rounded-xl border border-slate-300 shadow-sm overflow-hidden">
       {topContent && <div className="p-3 border-b border-slate-300">{topContent}</div>}
-      <div className="overflow-auto no-scrollbar max-h-[calc(100vh-220px)]">
-        <table className="w-full table-fixed text-sm">
-          <colgroup>
-            <col className="w-[60px]" />
-            <col className="w-[170px]" />
-            <col className="w-[190px]" />
-            <col className="w-[130px]" />
-            <col className="w-[90px]" />
-            <col className="w-[130px]" />
-            <col className="w-[170px]" />
-            <col />
-          </colgroup>
-          <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200">
+      <div className="overflow-auto thin-scrollbar max-h-[calc(100vh-220px)]">
+        <table className="w-full min-w-full border-separate border-spacing-0 text-sm">
+          <thead className="sticky top-0 z-10">
             <tr>
-              <th
-                onClick={() => onSort?.('id')}
-                className="px-3 py-3 text-center text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer hover:bg-slate-100 transition-colors"
-                title="Click to sort"
-              >
-                <div className="flex items-center justify-center space-x-1">
-                  <span>ID</span>
-                  {currentSort?.field === 'id' && (
-                    <span className="text-slate-600">{currentSort.order === 'asc' ? '↑' : '↓'}</span>
-                  )}
-                </div>
-              </th>
-              <th
-                onClick={() => onSort?.('username')}
-                className="px-3 py-3 text-left text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer hover:bg-slate-100 transition-colors"
-                title="Click to sort"
-              >
-                <div className="flex items-center space-x-1">
-                  <span>User</span>
-                  {currentSort?.field === 'username' && (
-                    <span className="text-slate-600">{currentSort.order === 'asc' ? '↑' : '↓'}</span>
-                  )}
-                </div>
-              </th>
-              <th
-                onClick={() => onSort?.('action')}
-                className="px-3 py-3 text-center text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer hover:bg-slate-100 transition-colors"
-                title="Click to sort"
-              >
-                <div className="flex items-center justify-center space-x-1">
-                  <span>Action</span>
-                  {currentSort?.field === 'action' && (
-                    <span className="text-slate-600">{currentSort.order === 'asc' ? '↑' : '↓'}</span>
-                  )}
-                </div>
-              </th>
-              <th
-                onClick={() => onSort?.('table_name')}
-                className="px-3 py-3 text-left text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer hover:bg-slate-100 transition-colors"
-                title="Click to sort"
-              >
-                <div className="flex items-center space-x-1">
-                  <span>Table</span>
-                  {currentSort?.field === 'table_name' && (
-                    <span className="text-slate-600">{currentSort.order === 'asc' ? '↑' : '↓'}</span>
-                  )}
-                </div>
-              </th>
-              <th
-                onClick={() => onSort?.('record_id')}
-                className="px-3 py-3 text-center text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer hover:bg-slate-100 transition-colors"
-                title="Click to sort"
-              >
-                <div className="flex items-center justify-center space-x-1 whitespace-nowrap">
-                  <span>Record ID</span>
-                  {currentSort?.field === 'record_id' && (
-                    <span className="text-slate-600">{currentSort.order === 'asc' ? '↑' : '↓'}</span>
-                  )}
-                </div>
-              </th>
-              <th
-                onClick={() => onSort?.('ip_address')}
-                className="px-3 py-3 text-left text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer hover:bg-slate-100 transition-colors"
-                title="Click to sort"
-              >
-                <div className="flex items-center space-x-1">
-                  <span>IP Address</span>
-                  {currentSort?.field === 'ip_address' && (
-                    <span className="text-slate-600">{currentSort.order === 'asc' ? '↑' : '↓'}</span>
-                  )}
-                </div>
-              </th>
-              <th
-                onClick={() => onSort?.('created_at')}
-                className="px-3 py-3 text-left text-xs font-bold text-slate-700 uppercase tracking-wider cursor-pointer hover:bg-slate-100 transition-colors"
-                title="Click to sort"
-              >
-                <div className="flex items-center space-x-1">
-                  <span>Timestamp</span>
-                  {currentSort?.field === 'created_at' && (
-                    <span className="text-slate-600">{currentSort.order === 'asc' ? '↑' : '↓'}</span>
-                  )}
-                </div>
-              </th>
-              <th className="px-3 py-3 text-left text-xs font-bold text-slate-700 uppercase tracking-wider">
-                Changes
-              </th>
+              {columns.map((column) => {
+                const sortable = Boolean(column.sortField && onSort)
+                const isSorted = sortable && currentSort?.field === column.sortField
+                const justify = column.align === 'left' ? 'justify-start' : column.align === 'right' ? 'justify-end' : 'justify-center'
+                return (
+                  <th
+                    key={column.key}
+                    ref={setHeaderRef(column.key)}
+                    onClick={sortable ? () => onSort?.(column.sortField as string) : undefined}
+                    style={{ ...pinnedCellStyle(column.key), minWidth: column.minWidth }}
+                    className={`px-3 py-2.5 text-xs font-bold text-white uppercase tracking-wider whitespace-nowrap bg-blue-600 border-b border-blue-700 ${alignClass(column.align)} ${
+                      sortable ? 'cursor-pointer hover:bg-blue-700 transition-colors' : ''
+                    } ${pinnedHeadClass(column.key)}`}
+                    title={sortable ? 'Click to sort' : undefined}
+                  >
+                    <div className={`flex items-center ${justify} space-x-1`}>
+                      <span>{column.label}</span>
+                      {isSorted && <span className="text-white">{currentSort?.order === 'asc' ? '↑' : '↓'}</span>}
+                    </div>
+                  </th>
+                )
+              })}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody>
+            {columns.length === 0 && (
+              <tr>
+                <td className="px-4 py-10 text-center text-sm text-slate-500">
+                  All columns are hidden. Use the column manager to show some.
+                </td>
+              </tr>
+            )}
             {logs.map((log, index) => (
               <motion.tr
                 key={log.id}
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: index * 0.05 }}
-                className="hover:bg-slate-50 transition-colors duration-150"
+                className="group/row hover:bg-slate-50 transition-colors duration-150"
               >
-                <td className="px-3 py-3 align-middle text-center">
-                  <p className="text-xs font-semibold text-slate-900 tabular-nums">{log.id}</p>
-                </td>
-                <td className="px-3 py-3 align-middle">
-                  <p className="text-xs font-semibold text-slate-900 truncate" title={log.username}>{log.username}</p>
-                  {log.user_email && (
-                    <p className="text-[11px] text-slate-500 truncate" title={log.user_email}>{log.user_email}</p>
-                  )}
-                </td>
-                <td className="px-3 py-3 align-middle text-center">
-                  <span className={`inline-flex items-center justify-center w-44 px-2 py-1 rounded-full border text-[10px] font-semibold uppercase tracking-wide ${getActionChipClass(log.action)}`}>
-                    {log.action.replace(/_/g, ' ')}
-                  </span>
-                </td>
-                <td className="px-3 py-3 align-middle">
-                  <p className="text-xs text-slate-700 truncate" title={log.table_name}>{log.table_name}</p>
-                </td>
-                <td className="px-3 py-3 align-middle text-center">
-                  <p className="text-xs text-slate-700 tabular-nums">{log.record_id}</p>
-                </td>
-                <td className="px-3 py-3 align-middle">
-                  <p className="text-xs text-slate-700 tabular-nums truncate" title={log.ip_address}>{log.ip_address}</p>
-                </td>
-                <td className="px-3 py-3 align-middle">
-                  <p className="text-xs text-slate-700 whitespace-nowrap">{formatDate(log.created_at)}</p>
-                </td>
-                <td className="px-3 py-3 align-middle">
-                  <div className="space-y-0.5">
-                    {log.new_values && (
-                      <div className="text-xs leading-snug">
-                        <span className="font-semibold text-emerald-600">New: </span>
-                        <span className="text-slate-600 line-clamp-2 break-words" title={formatValues(log.new_values)}>{formatValues(log.new_values)}</span>
-                      </div>
-                    )}
-                    {log.old_values && (
-                      <div className="text-xs leading-snug">
-                        <span className="font-semibold text-red-600">Old: </span>
-                        <span className="text-slate-600 line-clamp-2 break-words" title={formatValues(log.old_values)}>{formatValues(log.old_values)}</span>
-                      </div>
-                    )}
-                  </div>
-                </td>
+                {columns.map((column) => (
+                  <td
+                    key={column.key}
+                    style={pinnedCellStyle(column.key)}
+                    className={`px-3 py-3 align-middle border-b border-slate-100 group-hover/row:bg-slate-50 ${column.wrap ? '' : 'whitespace-nowrap'} ${alignClass(column.align)} ${pinnedBodyClass(column.key)}`}
+                  >
+                    {renderCell(column, log)}
+                  </td>
+                ))}
               </motion.tr>
             ))}
           </tbody>
@@ -230,4 +258,3 @@ const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs, isLoading, onSort, 
 }
 
 export default AuditLogTable
-

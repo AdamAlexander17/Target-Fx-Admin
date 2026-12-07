@@ -6,7 +6,8 @@ export const brokerService = {
  async getBrokers(
  page: number = 1, 
  limit: number = 20, 
- filters: BrokerFilters = {}
+ filters: BrokerFilters = {},
+ signal?: AbortSignal
  ): Promise<BrokersResponse> {
  const params = new URLSearchParams({
  page: page.toString(),
@@ -16,7 +17,7 @@ export const brokerService = {
  )
  })
 
- const response = await api.get<ApiResponse<BrokersResponse>>(`/api/brokers?${params}`)
+ const response = await api.get<ApiResponse<BrokersResponse>>(`/api/brokers?${params}`, { signal })
  return response.data.data
  },
 

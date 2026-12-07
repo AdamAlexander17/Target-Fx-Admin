@@ -77,17 +77,17 @@ const BrokerOverviewModal: React.FC<Props> = ({ broker, onClose }) => {
         className="w-full max-w-2xl max-h-[85vh] overflow-hidden rounded-2xl bg-slate-50 shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-3">
+        {/* Header — blue, matching the app theme */}
+        <div className="flex items-center justify-between bg-blue-600 px-5 py-3.5">
           <div>
-            <h2 className="text-base font-bold text-slate-900">{b.full_name || b.username}</h2>
-            <p className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
+            <h2 className="text-base font-bold text-white">{b.full_name || b.username}</h2>
+            <p className="mt-0.5 flex items-center gap-2 text-xs text-blue-100">
               <span>@{b.username}</span>
               <span>·</span>
               <span>ID {b.id}</span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  b.is_active ? 'bg-green-100 text-green-700' : 'bg-slate-200 text-slate-600'
+                  b.is_active ? 'bg-white/20 text-white' : 'bg-black/20 text-blue-100'
                 }`}
               >
                 {b.is_active ? 'Active' : 'Inactive'}
@@ -96,7 +96,7 @@ const BrokerOverviewModal: React.FC<Props> = ({ broker, onClose }) => {
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1.5 text-blue-100 hover:bg-blue-700 hover:text-white transition-colors"
             title="Close"
           >
             <XMarkIcon className="h-5 w-5" />

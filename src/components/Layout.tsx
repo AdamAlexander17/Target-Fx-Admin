@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { useLocation } from 'react-router-dom'
 import Sidebar from './Sidebar'
-import NavigationLoader from './NavigationLoader'
 
 interface LayoutProps {
   children: React.ReactNode
@@ -26,8 +25,6 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
 
       {/* Main content */}
          <div className="relative min-w-0 flex-1 flex flex-col overflow-hidden">
-        {/* Navigation loader — covers the content below the header on route change */}
-        <NavigationLoader />
         {/* Page content */}
         <motion.main
           ref={mainRef}

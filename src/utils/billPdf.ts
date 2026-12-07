@@ -147,19 +147,27 @@ export const generateBillPdf = (
   y += 70
 
   // ── SUMMARY box (centered)
+  const summaryLabelStyle = { fillColor: WHITE, textColor: TEXT, fontStyle: 'bold' as const }
+  const signedColor = (v?: number | null) => (Number(v ?? 0) < 0 ? RED : TEXT)
   const summaryWidth = Math.min(360, contentWidth * 0.65)
   const summaryLeft = (pageWidth - summaryWidth) / 2
   autoTable(doc, {
     startY: y,
     head: [
       [{ content: 'SUMMARY', colSpan: 3, styles: { halign: 'center' } }],
-      ['Gross Amount', 'Brokrage', 'Net Amount'],
+      // Column labels sit on a white band, not the navy title band
+      [
+        { content: 'Gross Amount', styles: summaryLabelStyle },
+        { content: 'Brokrage', styles: summaryLabelStyle },
+        { content: 'Net Amount', styles: summaryLabelStyle },
+      ],
     ],
     body: [
       [
-        fmt(user.TotalGrossAmount),
-        fmt(user.TotalBrokerage),
-        fmt(user.TotalNetAmount),
+        { content: fmt(user.TotalGrossAmount), styles: { textColor: signedColor(user.TotalGrossAmount) } },
+        // Brokerage is always a charge, so it is always shown in red
+        { content: fmt(user.TotalBrokerage), styles: { textColor: RED } },
+        { content: fmt(user.TotalNetAmount), styles: { textColor: signedColor(user.TotalNetAmount) } },
       ],
     ],
     theme: 'grid',

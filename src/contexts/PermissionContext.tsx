@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react'
-import { useLocation } from 'react-router-dom'
 import { User, Role } from '../types'
 import { userService } from '../services/userService'
 import { useAuth } from './AuthContext'
@@ -50,13 +49,14 @@ interface PermissionProviderProps {
 
 export const PermissionProvider: React.FC<PermissionProviderProps> = ({ children }) => {
  const { initialized, token } = useAuth()
- const location = useLocation()
  const [user, setUser] = useState<User | null>(null)
  const [permissions, setPermissions] = useState<string[]>([])
  const [accessibleModules, setAccessibleModules] = useState<string[]>([])
  const [isLoadingPermissions, setIsLoadingPermissions] = useState(true)
 
- // Fetch current user with permissions from /api/auth/me
+ // Fetch current user with permissions from /api/auth/me. Keep the existing
+ // permissions available during token refreshes; navigation doesn't change
+ // permissions and must not trigger another blocking request.
  const fetchUserPermissions = async () => {
  const authToken = localStorage.getItem('authToken')
  
@@ -68,9 +68,7 @@ export const PermissionProvider: React.FC<PermissionProviderProps> = ({ children
  return
  }
 
-	// Show loading state on every fetch so ModuleRoute shows a spinner
-	// instead of AccessDenied while fresh permissions are in-flight.
-	setIsLoadingPermissions(true)
+ if (!user) setIsLoadingPermissions(true)
 
  try {
  const response = await userService.getCurrentUser()
@@ -109,8 +107,8 @@ export const PermissionProvider: React.FC<PermissionProviderProps> = ({ children
  }
  }
 
- // Load user permissions after auth initialization, on token changes,
- // and on route/tab changes so /api/auth/me is called when navigating.
+ // Load permissions after auth initialization and when the token changes.
+ // Do not call /api/auth/me on every route change.
  useEffect(() => {
  if (!initialized) {
  setIsLoadingPermissions(true)
@@ -118,21 +116,7 @@ export const PermissionProvider: React.FC<PermissionProviderProps> = ({ children
  }
 
  fetchUserPermissions()
- }, [initialized, token, location.pathname])
-
- // Listen for auth updates (login/logout/refresh)
- useEffect(() => {
- const handleAuthUpdate = () => {
- fetchUserPermissions()
- }
-
- window.addEventListener('auth:updated', handleAuthUpdate)
- window.addEventListener('token:refreshed', handleAuthUpdate)
- return () => {
- window.removeEventListener('auth:updated', handleAuthUpdate)
- window.removeEventListener('token:refreshed', handleAuthUpdate)
- }
- }, [])
+ }, [initialized, token])
 
  const hasPermission = (permission: string): boolean => {
  return checkPermission(permission, user)

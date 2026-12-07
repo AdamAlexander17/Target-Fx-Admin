@@ -1,14 +1,16 @@
 import React, { useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { createPortal } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from 'react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import { PlusIcon, FunnelIcon, MagnifyingGlassIcon, ArrowPathIcon, PaperAirplaneIcon } from '@heroicons/react/24/outline'
 import { BuildingOfficeIcon } from '@heroicons/react/24/solid'
 import { brokerService } from '../services/brokerService'
 import { brokerRightsService } from '../services/brokerRightsService'
-import BrokerTable from '../components/BrokerTable'
+import BrokerTable, { BROKER_COLUMNS, BROKER_CLIENT_SORT_FIELDS, brokerClientSortValue } from '../components/BrokerTable'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings } from '../hooks/useColumnSettings'
 import BrokerModal from '../components/BrokerModal'
+import BrokerFiltersModal from '../components/BrokerFiltersModal'
 import GlobalRightsSyncModal from '../components/GlobalRightsSyncModal'
 import ConfirmationDialog from '../components/ui/ConfirmationDialog'
 import { Broker, CreateBrokerData, UpdateBrokerData, BrokerFilters } from '../types'
@@ -16,6 +18,37 @@ import toast from 'react-hot-toast'
 import { PermissionGate } from '../components/PermissionGate'
 import { MODULES } from '../utils/permissions'
 import PageHeaderShell from '../components/layout/PageHeaderShell'
+
+// Fetch the API's supported page size with limited concurrency and publish
+// partial results so Telegram searches can match before every page completes.
+const fetchBrokerPages = async (
+  filters: BrokerFilters,
+  onProgress?: (brokers: Broker[]) => void,
+  signal?: AbortSignal
+): Promise<Broker[]> => {
+  const first = await brokerService.getBrokers(1, 100, filters, signal)
+  const brokersById = new Map(first.brokers.map((broker) => [broker.id, broker]))
+  const publishProgress = () => onProgress?.([...brokersById.values()])
+  publishProgress()
+  const total = Number(first.pagination?.total)
+  const reportedPages = Number(first.pagination?.pages)
+  const pages = Math.max(
+    Number.isFinite(reportedPages) && reportedPages > 0 ? reportedPages : 1,
+    Number.isFinite(total) && total > 0 ? Math.ceil(total / 100) : 1
+  )
+  for (let startPage = 2; startPage <= pages; startPage += 4) {
+    await Promise.all(
+      Array.from({ length: Math.min(4, pages - startPage + 1) }, (_, index) =>
+        brokerService.getBrokers(startPage + index, 100, filters, signal).then((response) => {
+          response.brokers.forEach((broker) => brokersById.set(broker.id, broker))
+          // Publish after each page returns, not after the slowest page in a batch.
+          publishProgress()
+        })
+      )
+    )
+  }
+  return [...brokersById.values()]
+}
 
 const Brokers: React.FC = () => {
   const navigate = useNavigate()
@@ -52,35 +85,75 @@ const Brokers: React.FC = () => {
   const [showFilters, setShowFilters] = useState(false)
   const [pageSize, setPageSize] = useState(50)
   const queryClient = useQueryClient()
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('brokers.table.columns.v1', BROKER_COLUMNS)
+  const [telegramDirectoryProgress, setTelegramDirectoryProgress] = useState<{
+    filtersKey: string
+    brokers: Broker[]
+  } | null>(null)
+  const telegramFiltersKey = JSON.stringify(filters)
 
-  // Debounce search input to avoid API calls on every keypress
+  // Telegram ID is not searchable through the API, so numeric terms also load
+  // the broker directory and match telegram_id locally. Text terms never do.
+  const numericSearchTerm = /^\d+$/.test(debouncedSearchTerm) ? debouncedSearchTerm : ''
+  const numericSearch = Boolean(numericSearchTerm)
+  const [apiSearchSettled, setApiSearchSettled] = useState(false)
+  const { data: telegramDirectory, isLoading: directoryLoading } = useQuery(
+    ['broker-directory', filters],
+    ({ signal }) => fetchBrokerPages(
+      { ...filters, search: undefined },
+      (brokers) => setTelegramDirectoryProgress({ filtersKey: telegramFiltersKey, brokers }),
+      signal
+    ),
+    {
+      // Wait for the API search so the full-list load never delays it.
+      enabled: numericSearch && apiSearchSettled,
+      staleTime: 5 * 60 * 1000,
+      cacheTime: 10 * 60 * 1000,
+      retry: false,
+      refetchOnWindowFocus: false,
+    }
+  )
+
+  // Debounce search input so only the final term reaches the API.
   React.useEffect(() => {
-    if (searchTerm === '') {
+    if (searchTerm.trim() === '') {
+      setCurrentPage(1)
       setDebouncedSearchTerm('')
       return
     }
 
     const timer = setTimeout(() => {
-      setDebouncedSearchTerm(searchTerm)
-    }, 400)
+      setCurrentPage(1)
+      setDebouncedSearchTerm(searchTerm.trim())
+    }, 350)
 
     return () => clearTimeout(timer)
   }, [searchTerm])
 
+  // A text search must not queue behind the background Telegram ID download.
   React.useEffect(() => {
-    setCurrentPage(1)
-  }, [debouncedSearchTerm])
+    if (!numericSearch) queryClient.cancelQueries(['broker-directory'])
+  }, [numericSearch, queryClient])
 
-  // Fetch brokers
-  const { data: brokersData, isLoading, error, refetch } = useQuery(
-    ['brokers', currentPage, pageSize, filters, debouncedSearchTerm],
-    () => {
-      // For "All" option or large numbers, fetch a large batch
-      const fetchSize = pageSize > 100 ? 1000 : pageSize
-      return brokerService.getBrokers(currentPage, fetchSize, { ...filters, search: debouncedSearchTerm })
-    },
+  // Fetch brokers. Username, full name and email are always searched by the API.
+  // Numeric searches use one unpaginated API page (page 1, max size) because the
+  // result is merged with local Telegram ID matches and paginated client-side.
+  const { data: apiData, isLoading: apiLoading, isFetching: apiFetching, error, refetch: refetchApi } = useQuery(
+    ['brokers', numericSearch ? 1 : currentPage, numericSearch ? 50 : pageSize, filters, debouncedSearchTerm],
+    ({ signal }) => brokerService.getBrokers(
+      numericSearch ? 1 : currentPage,
+      numericSearch ? 50 : Math.min(100, Math.max(1, pageSize)),
+      { ...filters, search: debouncedSearchTerm.trim() },
+      signal
+    ),
     {
-      keepPreviousData: true,
+      keepPreviousData: false,
+      // Always hit /api/brokers when the module opens; cached rows only bridge the reload.
+      staleTime: 0,
+      refetchOnMount: 'always',
+      cacheTime: 10 * 60 * 1000,
+      refetchOnWindowFocus: false,
       retry: false, // Don't retry on permission errors
       onError: (err: any) => {
         // Silently handle 403 errors - we'll show UI message instead
@@ -92,6 +165,52 @@ const Brokers: React.FC = () => {
       }
     }
   )
+
+  // Rows stay visible while paging, but never carry over from different filters/search.
+  const listSignature = JSON.stringify([filters, debouncedSearchTerm, pageSize])
+  const lastListRef = React.useRef<{ signature: string; data: typeof apiData } | null>(null)
+  if (apiData) lastListRef.current = { signature: listSignature, data: apiData }
+  const listData = apiData ?? (lastListRef.current?.signature === listSignature ? lastListRef.current.data : undefined)
+
+  React.useEffect(() => {
+    setApiSearchSettled(!apiFetching)
+  }, [apiFetching, debouncedSearchTerm])
+
+  // Text terms: API result as-is. Numeric terms: API result plus local Telegram ID matches.
+  const brokersData = useMemo(() => {
+    const term = debouncedSearchTerm.trim()
+    if (!numericSearch) return listData
+    const directory = telegramDirectory ?? (
+      telegramDirectoryProgress?.filtersKey === telegramFiltersKey
+        ? telegramDirectoryProgress.brokers
+        : []
+    )
+    const merged = new Map<number, Broker>()
+    ;(listData?.brokers ?? []).forEach((broker) => merged.set(broker.id, broker))
+    directory.forEach((broker) => {
+      if (broker.telegram_id != null && String(broker.telegram_id).includes(term)) {
+        merged.set(broker.id, broker)
+      }
+    })
+    const matches = [...merged.values()]
+    const limit = Math.min(100, Math.max(1, pageSize))
+    const pages = Math.max(1, Math.ceil(matches.length / limit))
+    const page = Math.min(currentPage, pages)
+    return {
+      brokers: matches.slice((page - 1) * limit, page * limit),
+      pagination: { page, limit, total: matches.length, pages },
+    }
+  }, [listData, telegramDirectory, telegramDirectoryProgress, telegramFiltersKey, numericSearch, debouncedSearchTerm, currentPage, pageSize])
+  const hasSearchResults = Boolean(debouncedSearchTerm.trim()) && Boolean(brokersData?.brokers.length)
+  const isLoading = hasSearchResults
+    ? false
+    : numericSearch
+      ? apiLoading || directoryLoading
+      : apiLoading && !listData
+  const refetch = () => {
+    queryClient.invalidateQueries(['broker-directory'])
+    return refetchApi()
+  }
 
   // Create broker mutation
   const createBrokerMutation = useMutation(
@@ -232,20 +351,26 @@ const Brokers: React.FC = () => {
     }
   }
 
+  const activeFilterCount = [
+    filters.is_active,
+    filters.has_rights,
+    filters.account_range_from,
+    filters.account_range_to,
+  ].filter((value) => value !== undefined).length
+
   const handleFilterChange = (newFilters: Partial<BrokerFilters>) => {
     setFilters(prev => ({ ...prev, ...newFilters }))
     setCurrentPage(1) // Reset to first page when filters change
   }
 
   const handleSearch = (term: string) => {
+    setCurrentPage(1)
     setSearchTerm(term)
   }
 
   const handleSort = (sortBy: string) => {
-    // Client-side sorting for count fields (backend doesn't support these)
-    const clientSortFields = ['clients_count', 'group_mappings_count', 'rights_count']
-    
-    if (clientSortFields.includes(sortBy)) {
+    // Client-side sorting for fields the backend cannot sort (see BROKER_COLUMNS)
+    if (BROKER_CLIENT_SORT_FIELDS.includes(sortBy)) {
       const newSortOrder = clientSideSort.field === sortBy && clientSideSort.order === 'ASC' ? 'DESC' : 'ASC'
       setClientSideSort({ field: sortBy, order: newSortOrder })
       // Clear server-side sort
@@ -339,32 +464,17 @@ const Brokers: React.FC = () => {
     
     const brokers = [...brokersData.brokers]
     
-    // Only apply client-side sort if a count field is selected
+    // Only apply client-side sort if a client-sorted field is selected
     if (clientSideSort.field) {
+      const field = clientSideSort.field
       brokers.sort((a: Broker, b: Broker) => {
-        let aValue = 0
-        let bValue = 0
-        
-        switch (clientSideSort.field) {
-          case 'clients_count':
-            aValue = a.clients_count || 0
-            bValue = b.clients_count || 0
-            break
-          case 'group_mappings_count':
-            aValue = a.group_mappings_count || 0
-            bValue = b.group_mappings_count || 0
-            break
-          case 'rights_count':
-            aValue = a.rights_count || 0
-            bValue = b.rights_count || 0
-            break
-        }
-        
-        if (clientSideSort.order === 'ASC') {
-          return aValue - bValue
-        } else {
-          return bValue - aValue
-        }
+        const aValue = brokerClientSortValue(field, a) ?? 0
+        const bValue = brokerClientSortValue(field, b) ?? 0
+        const cmp =
+          typeof aValue === 'string' || typeof bValue === 'string'
+            ? String(aValue).localeCompare(String(bValue))
+            : aValue - bValue
+        return clientSideSort.order === 'ASC' ? cmp : -cmp
       })
     }
     
@@ -455,6 +565,11 @@ const Brokers: React.FC = () => {
                 >
                   <FunnelIcon className="w-4 h-4" />
                   <span>Filters</span>
+                  {activeFilterCount > 0 && (
+                    <span className="min-w-[1.25rem] rounded-full bg-blue-600 px-1.5 text-center text-xs font-semibold leading-5 text-white">
+                      {activeFilterCount}
+                    </span>
+                  )}
                 </button>
                 <button
                   onClick={handleRefresh}
@@ -487,218 +602,21 @@ const Brokers: React.FC = () => {
             </div>
       </PageHeaderShell>
 
-      {/* Filter Modal Overlay */}
-      {typeof document !== 'undefined' && createPortal(
-        <AnimatePresence>
-          {showFilters && (
-            <>
-              {/* Backdrop */}
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                className="fixed inset-0 bg-black/30 backdrop-blur-sm"
-                style={{ zIndex: 10000 }}
-                onClick={() => setShowFilters(false)}
-              />
+      <BrokerFiltersModal
+        isOpen={showFilters}
+        filters={filters}
+        onClose={() => setShowFilters(false)}
+        onApply={(values) => {
+          // Explicit keys so cleared filters are removed, not left stale.
+          handleFilterChange({
+            is_active: values.is_active,
+            has_rights: values.has_rights,
+            account_range_from: values.account_range_from,
+            account_range_to: values.account_range_to,
+          })
+        }}
+      />
 
-              {/* Filter Panel */}
-              <motion.div
-                initial={{ opacity: 0, scale: 0.95, y: -20 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: -20 }}
-                transition={{ duration: 0.2 }}
-                className="fixed inset-0 flex items-center justify-center p-4 pointer-events-none"
-                style={{ zIndex: 10001 }}
-              >
-                <div
-                  className={`w-[min(450px,calc(100vw-2rem))] max-h-[calc(100vh-2rem)] overflow-y-auto rounded-2xl border shadow-2xl p-6 pointer-events-auto ${
-                    false
-                      ? 'bg-blue-800 border-blue-700'
-                      : 'bg-white border-slate-300'
-                  }`}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between mb-3">
-                          <h3 className={`font-semibold ${
-                            'text-slate-900'
-                          }`}>Filters</h3>
-                          <button
-                            onClick={() => setShowFilters(false)}
-                            className={`hover:text-slate-600 ${
-                              'text-slate-400'
-                            }`}
-                          >
-                            ×
-                          </button>
-                        </div>
-
-                        {/* Status Filter */}
-                        <div>
-                          <label className={`block text-xs font-medium mb-1 ${
-                            'text-slate-700'
-                          }`}>Status</label>
-                          <select
-                            value={filters.is_active?.toString() || 'all'}
-                            onChange={(e) => handleFilterChange({ 
-                              is_active: e.target.value === 'all' ? undefined : e.target.value === 'true' 
-                            })}
-                            className={`w-full px-2 py-1.5 border rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-slate-400 transition-colors ${
-                              false 
-                                ? 'bg-blue-700/50 border-blue-600 text-slate-200' 
-                                : 'bg-white border-slate-300 text-slate-900'
-                            }`}
-                          >
-                            <option value="all">All Status</option>
-                            <option value="true">Active</option>
-                            <option value="false">Inactive</option>
-                          </select>
-                        </div>
-
-                        {/* Rights Filter */}
-                        <div>
-                          <label className={`block text-xs font-medium mb-1 ${
-                            'text-slate-700'
-                          }`}>Rights</label>
-                          <select
-                            value={filters.has_rights?.toString() || 'all'}
-                            onChange={(e) => handleFilterChange({ 
-                              has_rights: e.target.value === 'all' ? undefined : e.target.value === 'true' 
-                            })}
-                            className={`w-full px-2 py-1.5 border rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-slate-400 transition-colors ${
-                              false 
-                                ? 'bg-blue-700/50 border-blue-600 text-slate-200' 
-                                : 'bg-white border-slate-300 text-slate-900'
-                            }`}
-                          >
-                            <option value="all">All Rights</option>
-                            <option value="true">Has Rights</option>
-                            <option value="false">No Rights</option>
-                          </select>
-                        </div>
-
-                        {/* Account Range From */}
-                        <div>
-                          <label className={`block text-xs font-medium mb-1 ${
-                            'text-slate-700'
-                          }`}>Account Range From</label>
-                          <input
-                            type="number"
-                            min={0}
-                            placeholder="e.g. 1000"
-                            value={filters.account_range_from || ''}
-                            onChange={(e) => handleFilterChange({ 
-                              account_range_from: e.target.value ? Math.max(0, Number(e.target.value)) : undefined 
-                            })}
-                            onKeyDown={(e) => {
-                              if (e.key === '-' || e.key === 'e' || e.key === 'E') {
-                                e.preventDefault()
-                              }
-                            }}
-                            className={`w-full px-2 py-1.5 border rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-slate-400 transition-colors ${
-                              false 
-                                ? 'bg-blue-700/50 border-blue-600 text-slate-200 placeholder-slate-400' 
-                                : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400'
-                            }`}
-                          />
-                        </div>
-
-                        {/* Account Range To */}
-                        <div>
-                          <label className={`block text-xs font-medium mb-1 ${
-                            'text-slate-700'
-                          }`}>Account Range To</label>
-                          <input
-                            type="number"
-                            min={0}
-                            placeholder="e.g. 5000"
-                            value={filters.account_range_to || ''}
-                            onChange={(e) => handleFilterChange({ 
-                              account_range_to: e.target.value ? Math.max(0, Number(e.target.value)) : undefined 
-                            })}
-                            onKeyDown={(e) => {
-                              if (e.key === '-' || e.key === 'e' || e.key === 'E') {
-                                e.preventDefault()
-                              }
-                            }}
-                            className={`w-full px-2 py-1.5 border rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-slate-400 transition-colors ${
-                              false 
-                                ? 'bg-blue-700/50 border-blue-600 text-slate-200 placeholder-slate-400' 
-                                : 'bg-white border-slate-300 text-slate-900 placeholder-slate-400'
-                            }`}
-                          />
-                        </div>
-
-                        {/* Created Date From */}
-                        <div>
-                          <label className={`block text-xs font-medium mb-1 ${
-                            'text-slate-700'
-                          }`}>Created From</label>
-                          <input
-                            type="date"
-                            value={filters.created_from || ''}
-                            onChange={(e) => handleFilterChange({ 
-                              created_from: e.target.value || undefined 
-                            })}
-                            className={`w-full px-2 py-1.5 border rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-slate-400 transition-colors ${
-                              false 
-                                ? 'bg-blue-700/50 border-blue-600 text-slate-200' 
-                                : 'bg-white border-slate-300 text-slate-900'
-                            }`}
-                          />
-                        </div>
-
-                        {/* Created Date To */}
-                        <div>
-                          <label className={`block text-xs font-medium mb-1 ${
-                            'text-slate-700'
-                          }`}>Created To</label>
-                          <input
-                            type="date"
-                            value={filters.created_to || ''}
-                            onChange={(e) => handleFilterChange({ 
-                              created_to: e.target.value || undefined 
-                            })}
-                            className={`w-full px-2 py-1.5 border rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-slate-400 transition-colors ${
-                              false 
-                                ? 'bg-blue-700/50 border-blue-600 text-slate-200' 
-                                : 'bg-white border-slate-300 text-slate-900'
-                            }`}
-                          />
-                        </div>
-
-                        {/* Actions */}
-                        <div className={`flex items-center justify-between pt-3 border-t transition-colors ${
-                          'border-slate-300'
-                        }`}>
-                          <button
-                            onClick={() => {
-                              setFilters({ sort_by: 'created_at', sort_order: 'DESC' })
-                              setSearchTerm('')
-                            }}
-                            className={`text-xs hover:text-slate-800 transition-colors ${
-                              'text-slate-600'
-                            }`}
-                          >
-                            Clear All
-                          </button>
-                          <button
-                            onClick={() => setShowFilters(false)}
-                            className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs rounded-md hover:bg-white shadow-sm"
-                          >
-                            Apply
-                          </button>
-                        </div>
-                      </div>
-                </div>
-                    </motion.div>
-                  </>
-                )}
-        </AnimatePresence>,
-        document.body
-      )}
 
       {/* Main Content */}
       <main className="px-2 pt-3 pb-4">
@@ -724,14 +642,17 @@ const Brokers: React.FC = () => {
             pagination={brokersData?.pagination}
             currentPage={currentPage}
             onPageChange={setCurrentPage}
+            visibleColumns={columnSettings.visibleKeys}
+            pinnedColumns={columnSettings.pinnedKeys}
             topContent={
               <div className="flex flex-col gap-3">
-                {/* Row: search (left) + show entries + pagination (right) */}
+                {/* Row: search + column manager (left) + show entries + pagination (right) */}
                 <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
                   <div className="relative w-full sm:w-72">
                     <input
                       type="text"
-                      placeholder="Search by name, email, username..."
+                      placeholder="Search name, email, username or Telegram ID..."
                       value={searchTerm}
                       onChange={(e) => handleSearch(e.target.value)}
                       className="w-full pl-9 pr-9 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-300 focus:border-blue-300 text-sm bg-white text-slate-900 placeholder-slate-400"
@@ -745,6 +666,8 @@ const Brokers: React.FC = () => {
                         ×
                       </button>
                     )}
+                  </div>
+                  <ColumnManager settings={columnSettings} />
                   </div>
                   <div className="flex items-center gap-3 ml-auto">
                   <div className="flex items-center gap-1.5">

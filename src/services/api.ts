@@ -58,6 +58,7 @@ api.interceptors.request.use(
  config.url?.includes('/auth/verify-2fa')
  if (isAuthEndpoint) return config
 
+ ;(config as any).__start = performance.now()
  const token = localStorage.getItem('authToken')
  if (token) {
  config.headers.Authorization = `Bearer ${token}`
@@ -73,10 +74,14 @@ api.interceptors.request.use(
 // ─── RESPONSE INTERCEPTOR: 401/403 → refresh → retry → or logout ───
 api.interceptors.response.use(
  (response) => {
- console.log(`✅ [${ts()}] RESPONSE ${response.status} ${response.config.url}`)
+ const start = (response.config as any).__start
+ const ms = start ? Math.round(performance.now() - start) : '?'
+ console.log(`✅ [${ts()}] RESPONSE ${response.status} ${response.config.url} (${ms} ms)`)
  return response
  },
  async (error) => {
+ if (axios.isCancel(error)) return Promise.reject(error)
+
  const originalRequest = error.config
  const status = error.response?.status
 

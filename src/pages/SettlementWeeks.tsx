@@ -13,11 +13,37 @@ import {
 import toast from 'react-hot-toast'
 import PageHeaderShell from '../components/layout/PageHeaderShell'
 import ConfirmationDialog from '../components/ui/ConfirmationDialog'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings, type ColumnOption } from '../hooks/useColumnSettings'
+import { usePinnedColumnOffsets, pinnedColumnClasses } from '../hooks/usePinnedColumnOffsets'
 import {
   settlementWeeksService,
   SettlementWeek,
   CreateSettlementWeekData,
 } from '../services/settlementWeeksService'
+
+// ─── Table columns ───────────────────────────────────────────────────
+export const SETTLEMENT_WEEKS_ACTIONS_KEY = 'actions'
+
+export interface SettlementWeekColumnDef extends ColumnOption {
+  sortField?: string
+  minWidth?: number
+}
+
+export const SETTLEMENT_WEEKS_COLUMNS: SettlementWeekColumnDef[] = [
+  { key: 'name', label: 'Name', defaultVisible: true, sortField: 'name', minWidth: 180 },
+  { key: 'start_date', label: 'Start Date', defaultVisible: true, sortField: 'start_date', minWidth: 120 },
+  { key: 'end_date', label: 'End Date', defaultVisible: true, sortField: 'end_date', minWidth: 120 },
+  { key: 'week_number', label: 'Week #', defaultVisible: true, sortField: 'week_number' },
+  { key: 'status', label: 'Status', defaultVisible: true },
+  { key: 'id', label: 'ID', defaultVisible: false, sortField: 'id' },
+  { key: 'start_day', label: 'Start Day', defaultVisible: false, sortField: 'start_day', minWidth: 110 },
+  { key: 'end_day', label: 'End Day', defaultVisible: false, sortField: 'end_day', minWidth: 110 },
+  { key: 'is_current', label: 'Current', defaultVisible: false },
+  { key: 'is_active', label: 'Active', defaultVisible: false },
+  { key: SETTLEMENT_WEEKS_ACTIONS_KEY, label: 'Actions', defaultVisible: true, locked: true },
+]
+const settlementColumnByKey = new Map(SETTLEMENT_WEEKS_COLUMNS.map((c) => [c.key, c]))
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 const toIsoDate = (d: string | undefined): string => {
@@ -331,6 +357,8 @@ const SettlementWeeks: React.FC = () => {
   const [currentPage, setCurrentPage] = useState(1)
   const [sortField, setSortField] = useState<string | null>(null)
   const [sortOrder, setSortOrder] = useState<'ASC' | 'DESC'>('ASC')
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('settlement-weeks.table.columns.v2', SETTLEMENT_WEEKS_COLUMNS)
 
   // ── Queries / mutations ────────────────────────────────────────────
   const { data: weeks = [], isLoading, refetch, isFetching } = useQuery(
@@ -460,20 +488,119 @@ const SettlementWeeks: React.FC = () => {
 
   const isSaving = createMutation.isLoading || updateMutation.isLoading
 
-  // Only show optional columns when at least one row actually has that field
-  const hasWeekNumber = useMemo(
-    () => weeks.some((w) => w.week_number != null),
-    [weeks]
+  // Visible columns in display order (pinned first), from the column manager
+  const columns = useMemo(
+    () =>
+      columnSettings.visibleKeys
+        .map((k) => settlementColumnByKey.get(k))
+        .filter((c): c is SettlementWeekColumnDef => Boolean(c)),
+    [columnSettings.visibleKeys]
   )
-  const hasStatus = useMemo(
-    () => weeks.some((w) => w.is_active !== undefined || w.is_current === true),
-    [weeks]
-  )
-  const columnCount = 3 + (hasWeekNumber ? 1 : 0) + (hasStatus ? 1 : 0) + 1
+  const pinnedSet = useMemo(() => new Set(columnSettings.pinnedKeys), [columnSettings.pinnedKeys])
+  const lastPinnedKey = columnSettings.pinnedKeys[columnSettings.pinnedKeys.length - 1]
+  const { offsets: stickyLeft, setHeaderRef } = usePinnedColumnOffsets(columnSettings.pinnedKeys, [
+    columnSettings.visibleKeys.join('|'),
+    paginated,
+  ])
+  const pinnedCellStyle = (key: string): React.CSSProperties | undefined =>
+    pinnedSet.has(key) ? { left: stickyLeft[key] ?? 0 } : undefined
+  const pinnedHeadClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.head(key === lastPinnedKey) : '')
+  const pinnedBodyClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.body(key === lastPinnedKey) : '')
+  const columnCount = Math.max(1, columns.length)
+
+  const YesNo: React.FC<{ value?: boolean }> = ({ value }) =>
+    value === undefined ? (
+      <span className="text-slate-300">—</span>
+    ) : (
+      <span
+        className={`px-2.5 py-1 rounded-full text-xs font-medium border ${
+          value ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200'
+        }`}
+      >
+        {value ? 'Yes' : 'No'}
+      </span>
+    )
+
+  const renderCell = (key: string, w: SettlementWeek): React.ReactNode => {
+    switch (key) {
+      case 'name':
+        return (
+          <div className="flex items-center justify-center space-x-3">
+            <div className="w-8 h-8 bg-blue-50 rounded-lg flex items-center justify-center border border-slate-200">
+              <CalendarDaysIcon className="w-4 h-4 text-blue-600" />
+            </div>
+            <p className="text-sm font-medium text-slate-900">{w.name ?? `Week #${w.id}`}</p>
+          </div>
+        )
+      case 'start_date':
+        return <p className="text-sm text-slate-700">{fmtDate(w.start_date)}</p>
+      case 'end_date':
+        return <p className="text-sm text-slate-700">{fmtDate(w.end_date)}</p>
+      case 'week_number':
+        return w.week_number != null ? (
+          <span className="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium">{w.week_number}</span>
+        ) : (
+          <span className="text-slate-300">—</span>
+        )
+      case 'status':
+        return (
+          <div className="flex items-center justify-center gap-1.5 flex-wrap">
+            {w.is_current === true && (
+              <span className="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium border border-slate-200">Current</span>
+            )}
+            {w.is_active !== undefined && (
+              <span
+                className={`px-2.5 py-1 rounded-full text-xs font-medium border ${
+                  w.is_active ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                {w.is_active ? 'Active' : 'Inactive'}
+              </span>
+            )}
+            {w.is_current !== true && w.is_active === undefined && <span className="text-slate-300">—</span>}
+          </div>
+        )
+      case 'id':
+        return <p className="text-sm text-slate-700 font-mono">{w.id}</p>
+      case 'start_day':
+        return <p className="text-sm text-slate-700 capitalize">{w.start_day || '—'}</p>
+      case 'end_day':
+        return <p className="text-sm text-slate-700 capitalize">{w.end_day || '—'}</p>
+      case 'is_current':
+        return <YesNo value={w.is_current} />
+      case 'is_active':
+        return <YesNo value={w.is_active} />
+      case SETTLEMENT_WEEKS_ACTIONS_KEY:
+        return (
+          <div className="flex items-center justify-center gap-1">
+            <button
+              onClick={() => handleEdit(w)}
+              className="group/btn relative p-1.5 text-blue-600 hover:text-white rounded-lg bg-blue-50 hover:bg-blue-700 transition-all duration-200 hover:shadow-md hover:shadow-blue-500/50 hover:scale-110"
+              title="Edit settlement week"
+            >
+              <svg className="w-3.5 h-3.5 transition-transform group-hover/btn:scale-110" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+              </svg>
+            </button>
+            <button
+              onClick={() => setDeleteTarget(w)}
+              className="group/btn relative p-1.5 text-red-500 hover:text-white rounded-lg bg-blue-50 hover:bg-gradient-to-r hover:from-red-500 hover:to-red-600 transition-all duration-200 hover:shadow-md hover:shadow-red-500/50 hover:scale-110"
+              title="Delete settlement week"
+            >
+              <svg className="w-3.5 h-3.5 transition-transform group-hover/btn:scale-110" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+            </button>
+          </div>
+        )
+      default:
+        return <span className="text-slate-300">—</span>
+    }
+  }
 
   const SortArrow: React.FC<{ field: string }> = ({ field }) =>
     sortField === field ? (
-      <span className="text-slate-700">
+      <span className="text-white">
         {sortOrder === 'ASC' ? '↑' : '↓'}
       </span>
     ) : null
@@ -531,6 +658,7 @@ const SettlementWeeks: React.FC = () => {
             {/* Top bar: search + entries + pagination */}
             <div className="p-3 border-b border-slate-300">
               <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 w-full sm:w-auto">
                 <div className="relative w-full sm:w-72">
                   <input
                     type="text"
@@ -543,6 +671,8 @@ const SettlementWeeks: React.FC = () => {
                     className="w-full pl-9 pr-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-300 focus:border-blue-300 text-sm bg-white text-slate-900 placeholder-slate-400"
                   />
                   <MagnifyingGlassIcon className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                </div>
+                <ColumnManager settings={columnSettings} />
                 </div>
 
                 <div className="flex items-center gap-3 ml-auto">
@@ -618,63 +748,33 @@ const SettlementWeeks: React.FC = () => {
             </div>
 
             {/* Table */}
-            <div className="overflow-auto no-scrollbar max-h-[calc(100vh-220px)]">
-              <table className="w-full">
-                <thead className="sticky top-0 z-10 bg-white border-b border-slate-300">
+            <div className="overflow-auto thin-scrollbar max-h-[calc(100vh-220px)]">
+              <table className="w-full min-w-full border-separate border-spacing-0">
+                <thead className="sticky top-0 z-10">
                   <tr>
-                    <th
-                      onClick={() => handleSort('name')}
-                      className="px-4 py-3 text-center text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors text-slate-700 hover:bg-slate-50"
-                      title="Click to sort"
-                    >
-                      <div className="flex items-center justify-center space-x-1">
-                        <span>Name</span>
-                        <SortArrow field="name" />
-                      </div>
-                    </th>
-                    <th
-                      onClick={() => handleSort('start_date')}
-                      className="px-4 py-3 text-center text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors text-slate-700 hover:bg-slate-50"
-                      title="Click to sort"
-                    >
-                      <div className="flex items-center justify-center space-x-1">
-                        <span>Start Date</span>
-                        <SortArrow field="start_date" />
-                      </div>
-                    </th>
-                    <th
-                      onClick={() => handleSort('end_date')}
-                      className="px-4 py-3 text-center text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors text-slate-700 hover:bg-slate-50"
-                      title="Click to sort"
-                    >
-                      <div className="flex items-center justify-center space-x-1">
-                        <span>End Date</span>
-                        <SortArrow field="end_date" />
-                      </div>
-                    </th>
-                    {hasWeekNumber && (
-                      <th
-                        onClick={() => handleSort('week_number')}
-                        className="px-4 py-3 text-center text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors text-slate-700 hover:bg-slate-50"
-                        title="Click to sort"
-                      >
-                        <div className="flex items-center justify-center space-x-1">
-                          <span>Week #</span>
-                          <SortArrow field="week_number" />
-                        </div>
-                      </th>
-                    )}
-                    {hasStatus && (
-                      <th className="px-4 py-3 text-center text-xs font-bold uppercase tracking-wider text-slate-700">
-                        Status
-                      </th>
-                    )}
-                    <th className="px-4 py-3 text-center text-xs font-bold uppercase tracking-wider text-slate-700">
-                      Actions
-                    </th>
+                    {columns.map((column) => {
+                      const sortable = Boolean(column.sortField)
+                      return (
+                        <th
+                          key={column.key}
+                          ref={setHeaderRef(column.key)}
+                          onClick={sortable ? () => handleSort(column.sortField as string) : undefined}
+                          style={{ ...pinnedCellStyle(column.key), minWidth: column.minWidth }}
+                          className={`px-4 py-2.5 text-center text-xs font-bold uppercase tracking-wider text-white whitespace-nowrap bg-blue-600 border-b border-blue-700 ${
+                            sortable ? 'cursor-pointer transition-colors hover:bg-blue-700' : ''
+                          } ${pinnedHeadClass(column.key)} ${column.key === 'actions' ? pinnedColumnClasses.actionsHeadPlain : ''}`}
+                          title={sortable ? 'Click to sort' : undefined}
+                        >
+                          <div className="flex items-center justify-center space-x-1">
+                            <span>{column.label}</span>
+                            {sortable && <SortArrow field={column.sortField as string} />}
+                          </div>
+                        </th>
+                      )
+                    })}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
+                <tbody>
                   {isLoading ? (
                     <tr>
                       <td colSpan={columnCount} className="px-4 py-6 text-center">
@@ -700,107 +800,31 @@ const SettlementWeeks: React.FC = () => {
                         </p>
                       </td>
                     </tr>
+                  ) : columns.length === 0 ? (
+                    <tr>
+                      <td className="px-4 py-10 text-center text-sm text-slate-500">
+                        All columns are hidden. Use the column manager to show some.
+                      </td>
+                    </tr>
                   ) : (
                     paginated.map((w) => (
                       <tr
                         key={w.id}
-                        className="transition-colors duration-150 hover:bg-white"
+                        className="group/row transition-colors duration-150 hover:bg-slate-50"
                       >
-                        <td className="px-4 py-3 text-center">
-                          <div className="flex items-center justify-center space-x-3">
-                            <div className="w-8 h-8 bg-blue-50 rounded-lg flex items-center justify-center border border-slate-200">
-                              <CalendarDaysIcon className="w-4 h-4 text-blue-600" />
-                            </div>
-                            <p className="text-sm font-medium text-slate-900">
-                              {w.name ?? `Week #${w.id}`}
-                            </p>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-center">
-                          <p className="text-sm text-slate-700">
-                            {fmtDate(w.start_date)}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 text-center">
-                          <p className="text-sm text-slate-700">
-                            {fmtDate(w.end_date)}
-                          </p>
-                        </td>
-                        {hasWeekNumber && (
-                          <td className="px-4 py-3 text-center">
-                            {w.week_number != null ? (
-                              <span className="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium">
-                                {w.week_number}
-                              </span>
-                            ) : (
-                              <span className="text-slate-300">—</span>
-                            )}
-                          </td>
-                        )}
-                        {hasStatus && (
-                          <td className="px-4 py-3 text-center">
-                            <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                              {w.is_current === true && (
-                                <span className="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-medium border border-slate-200">
-                                  Current
-                                </span>
-                              )}
-                              {w.is_active !== undefined && (
-                                <span
-                                  className={`px-2.5 py-1 rounded-full text-xs font-medium border ${
-                                    w.is_active
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                      : 'bg-slate-100 text-slate-600 border-slate-200'
-                                  }`}
-                                >
-                                  {w.is_active ? 'Active' : 'Inactive'}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                        )}
-                        <td className="px-4 py-3 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              onClick={() => handleEdit(w)}
-                              className="group/btn relative p-1.5 text-blue-600 hover:text-white rounded-lg bg-blue-50 hover:bg-blue-700 transition-all duration-200 hover:shadow-md hover:shadow-blue-500/50 hover:scale-110"
-                              title="Edit settlement week"
+                        {columns.map((column) => {
+                          return (
+                            <td
+                              key={column.key}
+                              style={pinnedCellStyle(column.key)}
+                              className={`px-4 py-3 text-center whitespace-nowrap border-b border-slate-200 group-hover/row:bg-slate-50 ${pinnedBodyClass(column.key)} ${column.key === 'actions' ? pinnedColumnClasses.actionsBodyPlain : ''} ${
+                                ''
+                              }`}
                             >
-                              <svg
-                                className="w-3.5 h-3.5 transition-transform group-hover/btn:scale-110"
-                                fill="none"
-                                stroke="currentColor"
-                                viewBox="0 0 24 24"
-                              >
-                                <path
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  strokeWidth={2}
-                                  d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-                                />
-                              </svg>
-                            </button>
-                            <button
-                              onClick={() => setDeleteTarget(w)}
-                              className="group/btn relative p-1.5 text-red-500 hover:text-white rounded-lg bg-blue-50 hover:bg-gradient-to-r hover:from-red-500 hover:to-red-600 transition-all duration-200 hover:shadow-md hover:shadow-red-500/50 hover:scale-110"
-                              title="Delete settlement week"
-                            >
-                              <svg
-                                className="w-3.5 h-3.5 transition-transform group-hover/btn:scale-110"
-                                fill="none"
-                                stroke="currentColor"
-                                viewBox="0 0 24 24"
-                              >
-                                <path
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  strokeWidth={2}
-                                  d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                                />
-                              </svg>
-                            </button>
-                          </div>
-                        </td>
+                              {renderCell(column.key, w)}
+                            </td>
+                          )
+                        })}
                       </tr>
                     ))
                   )}

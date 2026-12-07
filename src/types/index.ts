@@ -106,10 +106,28 @@ export interface Broker {
   max_credit_per_account?: number | null
   credit_limit?: number | null
   available_credit?: number | null
+  accounts?: number | null
+  accounts_with_credit?: number | null
+  live_data?: boolean
+  pending_temp_credit_in?: number | null
+  pending_temp_credit_out?: number | null
+  pending_temp_credits?: number | null
+  reserved_credit?: number | null
+  temp_credit_revert?: {
+   next_at?: number | null
+   next_at_text?: string | null
+   time?: string | null
+   timezone?: string | null
+   weekday?: string | null
+   weekday_index?: number | null
+  } | null
  } | null
  default_percentage?: number
  telegram_id?: number
  match_all_condition?: boolean
+ usd_rate_mode?: 'live' | 'fixed' | string | null
+ usd_fixed_rate?: number | null
+ usd_spread?: number | null
  telegram_buttons?: TelegramButton[]
  clients_count?: number
  account_mappings_count?: number
@@ -169,8 +187,6 @@ export interface BrokerFilters {
  has_rights?: boolean
  account_range_from?: number
  account_range_to?: number
- created_from?: string
- created_to?: string
  sort_by?: string
  sort_order?: 'ASC' | 'DESC'
  search?: string

@@ -12,7 +12,9 @@ import { userService, User, CreateUserData, UpdateUserData } from '../services/u
 
 import { PermissionGate } from '../components/PermissionGate'
 import { MODULES } from '../utils/permissions'
-import UserTable from '../components/UserTable'
+import UserTable, { USER_COLUMNS } from '../components/UserTable'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings } from '../hooks/useColumnSettings'
 import UserModal from '../components/UserModal'
 import ConfirmationDialog from '../components/ui/ConfirmationDialog'
 import PageHeaderShell from '../components/layout/PageHeaderShell'
@@ -28,6 +30,8 @@ const Users: React.FC = () => {
   const [itemsPerPage, setItemsPerPage] = useState(10)
   const [sortField, setSortField] = useState<string>('created_at')
   const [sortOrder, setSortOrder] = useState<'ASC' | 'DESC'>('DESC')
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('users.table.columns.v2', USER_COLUMNS)
   const [deleteConfirmation, setDeleteConfirmation] = useState<{
     isOpen: boolean
     userId: number | null
@@ -411,8 +415,11 @@ const Users: React.FC = () => {
             <UserTable
               users={displayUsers}
               isLoading={isLoading}
+              visibleColumns={columnSettings.visibleKeys}
+              pinnedColumns={columnSettings.pinnedKeys}
               topContent={(
                 <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
                   <div className="relative w-full sm:w-72">
                     <input
                       type="text"
@@ -430,6 +437,8 @@ const Users: React.FC = () => {
                         <XCircleIcon className="w-4 h-4" />
                       </button>
                     )}
+                  </div>
+                  <ColumnManager settings={columnSettings} />
                   </div>
 
                   <div className="flex items-center gap-3 ml-auto">

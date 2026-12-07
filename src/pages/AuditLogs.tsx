@@ -11,7 +11,9 @@ import {
 import { ClipboardDocumentListIcon } from '@heroicons/react/24/solid'
 import { auditLogService } from '../services/auditLogService'
 import { AuditLogFilters } from '../types'
-import AuditLogTable from '../components/AuditLogTable'
+import AuditLogTable, { AUDIT_LOG_COLUMNS } from '../components/AuditLogTable'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings } from '../hooks/useColumnSettings'
 import PageHeaderShell from '../components/layout/PageHeaderShell'
 import toast from 'react-hot-toast'
 
@@ -27,6 +29,8 @@ const AuditLogs: React.FC = () => {
   const [sortField, setSortField] = useState('created_at')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [searchTerm, setSearchTerm] = useState('')
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('audit-logs.table.columns.v2', AUDIT_LOG_COLUMNS)
   const [showFilters, setShowFilters] = useState(false)
   const [actionFilter, setActionFilter] = useState('')
   const [tableFilter, setTableFilter] = useState('')
@@ -312,9 +316,12 @@ const AuditLogs: React.FC = () => {
             isLoading={isLoading} 
             onSort={handleSort}
             currentSort={{ field: sortField, order: sortOrder }}
+            visibleColumns={columnSettings.visibleKeys}
+            pinnedColumns={columnSettings.pinnedKeys}
             topContent={
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
                   <div className="relative w-full sm:w-72">
                     <input
                       type="text"
@@ -324,6 +331,8 @@ const AuditLogs: React.FC = () => {
                       className="w-full pl-9 pr-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-300 focus:border-blue-300 text-sm bg-white text-slate-900 placeholder-slate-400"
                     />
                     <MagnifyingGlassIcon className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" />
+                  </div>
+                  <ColumnManager settings={columnSettings} />
                   </div>
 
                   <div className="flex items-center gap-3 ml-auto">

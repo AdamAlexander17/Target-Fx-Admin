@@ -4,7 +4,9 @@ import { PlusIcon, ArrowPathIcon, MagnifyingGlassIcon } from '@heroicons/react/2
 import { AdjustmentsHorizontalIcon } from '@heroicons/react/24/solid'
 import { ruleService } from '../services/ruleService'
 import { Rule, CreateRuleData, UpdateRuleData } from '../types'
-import RuleTable from '../components/RuleTable'
+import RuleTable, { RULE_COLUMNS } from '../components/RuleTable'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings } from '../hooks/useColumnSettings'
 import RuleModal from '../components/RuleModal'
 import ConfirmationDialog from '../components/ui/ConfirmationDialog'
 import toast from 'react-hot-toast'
@@ -20,6 +22,8 @@ const Rules: React.FC = () => {
   const [accessDenied, setAccessDenied] = useState(false)
   const [apiError, setApiError] = useState<string | null>(null)
   const [searchTerm, setSearchTerm] = useState('')
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('rules.table.columns.v2', RULE_COLUMNS)
   const [pageSize, setPageSize] = useState(10)
   const [currentPage, setCurrentPage] = useState(1)
 
@@ -249,8 +253,11 @@ const Rules: React.FC = () => {
           onEdit={handleEditRule}
           onDelete={handleDeleteRule}
           onToggleStatus={handleToggleStatus}
+          visibleColumns={columnSettings.visibleKeys}
+          pinnedColumns={columnSettings.pinnedKeys}
           topContent={
             <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 w-full sm:w-auto">
               <div className="relative w-full sm:w-72">
                 <input
                   type="text"
@@ -263,6 +270,8 @@ const Rules: React.FC = () => {
                   className="w-full pl-9 pr-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-300 focus:border-blue-300 text-sm bg-white text-slate-900 placeholder-slate-400"
                 />
                 <MagnifyingGlassIcon className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" />
+              </div>
+              <ColumnManager settings={columnSettings} />
               </div>
               <div className="flex items-center gap-3 ml-auto">
                 <div className="flex items-center gap-1.5">

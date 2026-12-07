@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from 'react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -15,6 +15,9 @@ import {
   ArrowTrendingDownIcon,
 } from '@heroicons/react/24/outline'
 import toast from 'react-hot-toast'
+import ColumnManager from '../ColumnManager'
+import { useColumnSettings, type ColumnOption } from '../../hooks/useColumnSettings'
+import { usePinnedColumnOffsets } from '../../hooks/usePinnedColumnOffsets'
 import {
   exchangeService,
   ExchangePagination,
@@ -65,6 +68,35 @@ type SortKey =
   | 'lots'
   | 'volume'
 
+// ─── Table columns ──────────────────────────────────────────────────
+// Fixed columns plus one managed "group" column per exchange code returned by
+// the API. A group renders three sub-columns (Commission / Lots / Volume).
+const EXCHANGE_GROUP_PREFIX = 'exchange:'
+const EXCHANGE_SUB_COLUMNS = ['commission', 'lots', 'volume'] as const
+type ExchangeSubColumn = (typeof EXCHANGE_SUB_COLUMNS)[number]
+
+export interface ExchangeColumnDef extends ColumnOption {
+  sortKey?: SortKey
+  /** Exchange code for group columns. */
+  exchangeCode?: string
+}
+
+export const EXCHANGE_FIXED_COLUMNS: ExchangeColumnDef[] = [
+  { key: 'login', label: 'Login', defaultVisible: true, sortKey: 'login' },
+  { key: 'name', label: 'Name', defaultVisible: true, sortKey: 'name' },
+  { key: 'agentCommission', label: 'Agent Commission', defaultVisible: true, sortKey: 'agentCommission' },
+]
+
+export const buildExchangeColumns = (exchangeCodes: string[]): ExchangeColumnDef[] => [
+  ...EXCHANGE_FIXED_COLUMNS,
+  ...exchangeCodes.map((code) => ({
+    key: `${EXCHANGE_GROUP_PREFIX}${code}`,
+    label: `${code} (Commission / Lots / Volume)`,
+    defaultVisible: true,
+    exchangeCode: code,
+  })),
+]
+
 interface ExchangeReportViewProps {
   brokerId: number | null
   weekId: number | null
@@ -97,6 +129,22 @@ const ExchangeReportView: React.FC<ExchangeReportViewProps> = ({
   const [sortBy, setSortBy] = useState<SortKey>('login')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
   const [selectedLogin, setSelectedLogin] = useState<number | string | null>(null)
+
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const allColumns = useMemo(() => buildExchangeColumns(exchangeCodes), [exchangeCodes])
+  const columnSettings = useColumnSettings('broker-exchange.table.columns.v2', allColumns)
+  const columnByKey = useMemo(() => new Map(allColumns.map((c) => [c.key, c])), [allColumns])
+  const columns = useMemo(
+    () =>
+      columnSettings.visibleKeys
+        .map((k) => columnByKey.get(k))
+        .filter((c): c is ExchangeColumnDef => Boolean(c)),
+    [columnSettings.visibleKeys, columnByKey]
+  )
+  const pinnedSet = useMemo(() => new Set(columnSettings.pinnedKeys), [columnSettings.pinnedKeys])
+  const lastPinnedKey = columnSettings.pinnedKeys[columnSettings.pinnedKeys.length - 1]
+  const firstVisibleKey = columns[0]?.key
+  const visibleCellCount = columns.reduce((n, c) => n + (c.exchangeCode ? EXCHANGE_SUB_COLUMNS.length : 1), 0)
 
   // Per-login detail
   const { data: detailData, isLoading: detailLoading } = useQuery(
@@ -180,6 +228,61 @@ const ExchangeReportView: React.FC<ExchangeReportViewProps> = ({
     }
   }
 
+  // Sticky-left offsets for pinned columns, measured from rendered header widths.
+  const { offsets: stickyLeft, setHeaderRef } = usePinnedColumnOffsets(columnSettings.pinnedKeys, [
+    columnSettings.visibleKeys.join('|'),
+    sorted,
+  ])
+  // Pinned exchange groups also need the widths of their three sub-columns.
+  const subHeaderRefs = useRef<Record<string, HTMLTableCellElement | null>>({})
+  const [subWidths, setSubWidths] = useState<Record<string, number>>({})
+  const pinnedSignature = columnSettings.pinnedKeys.join('|')
+  useLayoutEffect(() => {
+    const measure = () => {
+      const next: Record<string, number> = {}
+      columnSettings.pinnedKeys.forEach((key) => {
+        const def = columnByKey.get(key)
+        if (!def?.exchangeCode) return
+        EXCHANGE_SUB_COLUMNS.forEach((sub) => {
+          const id = `${def.exchangeCode}-${sub}`
+          next[id] = subHeaderRefs.current[id]?.offsetWidth ?? 0
+        })
+      })
+      setSubWidths((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedSignature, columnSettings.visibleKeys.join('|'), sorted])
+
+  const isPinned = (key: string) => pinnedSet.has(key)
+  const subLeft = (code: string, sub: ExchangeSubColumn): number => {
+    const base = stickyLeft[`${EXCHANGE_GROUP_PREFIX}${code}`] ?? 0
+    const idx = EXCHANGE_SUB_COLUMNS.indexOf(sub)
+    let acc = base
+    for (let i = 0; i < idx; i += 1) acc += subWidths[`${code}-${EXCHANGE_SUB_COLUMNS[i]}`] ?? 0
+    return acc
+  }
+  const pinnedStyle = (key: string, left?: number): React.CSSProperties | undefined =>
+    isPinned(key) ? { position: 'sticky', left: left ?? stickyLeft[key] ?? 0 } : undefined
+  // Right edge shadow only on the last pinned unit (for groups: its Volume cell).
+  const pinnedEdge = (key: string, sub?: ExchangeSubColumn) =>
+    isPinned(key) && key === lastPinnedKey && (!sub || sub === 'volume')
+  const pinnedHeadClass = (key: string, sub?: ExchangeSubColumn) =>
+    isPinned(key) ? `sticky z-[70] ${pinnedEdge(key, sub) ? 'border-r border-[#8FB0E8] shadow-[3px_0_6px_rgba(15,23,42,0.14)]' : ''}` : ''
+  const pinnedBodyClass = (key: string, sub?: ExchangeSubColumn) =>
+    isPinned(key) ? `sticky z-40 bg-white group-hover:bg-slate-50 ${pinnedEdge(key, sub) ? 'border-r border-slate-300 shadow-[3px_0_6px_rgba(15,23,42,0.08)]' : ''}` : ''
+  const pinnedFootClass = (key: string, sub?: ExchangeSubColumn) =>
+    isPinned(key) ? `sticky z-[60] ${pinnedEdge(key, sub) ? 'border-r border-slate-300 shadow-[3px_0_6px_rgba(15,23,42,0.08)]' : ''}` : ''
+
+  const SortIndicator: React.FC<{ sortKey?: SortKey }> = ({ sortKey }) =>
+    !sortKey ? null : sortBy === sortKey ? (
+      <span className="text-[10px]">{sortOrder === 'asc' ? '↑' : '↓'}</span>
+    ) : (
+      <ChevronUpDownIcon className="w-3.5 h-3.5 opacity-70" />
+    )
+
   const kpis = useMemo(() => {
     return {
       logins: pagination?.total ?? enriched.length,
@@ -207,8 +310,9 @@ const ExchangeReportView: React.FC<ExchangeReportViewProps> = ({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex min-h-0 flex-1 flex-col px-2 pt-3 pb-6">
-        <div className="flex min-h-0 flex-1 flex-col bg-white rounded-xl border border-slate-300 shadow-sm overflow-hidden">
+        <div className="flex min-h-0 flex-col bg-white rounded-xl border border-slate-300 shadow-sm overflow-hidden">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 px-3 py-3 border-b border-slate-200">
+            <div className="flex items-center gap-2 w-full md:w-auto">
             <div className="relative w-full md:w-80">
               <MagnifyingGlassIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -217,6 +321,8 @@ const ExchangeReportView: React.FC<ExchangeReportViewProps> = ({
                 placeholder="Search by Login or Name"
                 className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-300"
               />
+            </div>
+            <ColumnManager settings={columnSettings} />
             </div>
 
             <div className="flex items-center gap-3 text-sm text-slate-600">
@@ -265,69 +371,135 @@ const ExchangeReportView: React.FC<ExchangeReportViewProps> = ({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-auto no-scrollbar border-t border-slate-200">
+          <div className="overflow-auto thin-scrollbar border-t border-slate-200 max-h-[calc(100vh-260px)]">
             <table className="w-max min-w-full border-separate border-spacing-0">
               <thead className="bg-[#09246B] text-white">
                 <tr>
-                  <SortableHeader label="Login" active={sortBy === 'login'} order={sortOrder} onClick={() => handleSort('login')} sticky rowSpan={2} />
-                  <SortableHeader label="Name" active={sortBy === 'name'} order={sortOrder} onClick={() => handleSort('name')} rowSpan={2} />
-                  <SortableHeader label="Agent Commission" active={sortBy === 'agentCommission'} order={sortOrder} onClick={() => handleSort('agentCommission')} rowSpan={2} />
-                  {exchangeCodes.map((code) => (
-                    <th key={code} colSpan={3} className="sticky top-0 z-50 h-11 border-b border-l-2 border-b-[#245BC5] border-l-[#8FB0E8] bg-[#2F6FE4] px-3 py-2 text-center text-xs font-extrabold uppercase tracking-[0.12em] text-white">
-                      <span className="inline-flex min-w-[72px] items-center justify-center rounded-md bg-[#2F6FE4] px-3 py-1">
-                        {code}
-                      </span>
-                    </th>
-                  ))}
+                  {columns.map((column) =>
+                    column.exchangeCode ? (
+                      <th
+                        key={column.key}
+                        ref={setHeaderRef(column.key)}
+                        colSpan={EXCHANGE_SUB_COLUMNS.length}
+                        style={{ position: 'sticky', top: 0, ...pinnedStyle(column.key) }}
+                        className={`sticky top-0 z-50 h-11 whitespace-nowrap border-b border-l-2 border-b-[#245BC5] border-l-[#8FB0E8] bg-[#2F6FE4] px-3 py-2 text-center text-xs font-extrabold uppercase tracking-[0.12em] text-white ${pinnedHeadClass(column.key)}`}
+                      >
+                        <span className="inline-flex min-w-[72px] items-center justify-center rounded-md bg-[#2F6FE4] px-3 py-1">
+                          {column.exchangeCode}
+                        </span>
+                      </th>
+                    ) : (
+                      <th
+                        key={column.key}
+                        ref={setHeaderRef(column.key)}
+                        rowSpan={2}
+                        onClick={column.sortKey ? () => handleSort(column.sortKey as SortKey) : undefined}
+                        style={{ position: 'sticky', top: 0, ...pinnedStyle(column.key) }}
+                        className={`sticky top-0 z-50 h-11 whitespace-nowrap border-b border-[#245BC5] bg-[#2F6FE4] px-3 py-2.5 text-left text-xs font-extrabold uppercase tracking-[0.08em] text-white select-none ${
+                          column.sortKey ? 'cursor-pointer hover:bg-[#2563D4]' : ''
+                        } ${column.key === 'login' ? 'w-[84px] min-w-[84px]' : ''} ${pinnedHeadClass(column.key)}`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{column.label}</span>
+                          <SortIndicator sortKey={column.sortKey} />
+                        </div>
+                      </th>
+                    )
+                  )}
                 </tr>
                 <tr>
-                  {exchangeCodes.flatMap((code) => [
-                    <th key={`${code}-commission`} className="sticky top-11 z-50 h-9 border-b border-l-2 border-b-[#B7CBE8] border-l-[#B8CBEA] bg-[#EAF3FF] px-3 py-2 text-right text-[10px] font-extrabold uppercase tracking-[0.08em] text-[#09246B]">Commission</th>,
-                    <th key={`${code}-lots`} className="sticky top-11 z-50 h-9 border-b border-b-[#B7CBE8] bg-[#EAF3FF] px-3 py-2 text-right text-[10px] font-extrabold uppercase tracking-[0.08em] text-[#09246B]">Lots</th>,
-                    <th key={`${code}-volume`} className="sticky top-11 z-50 h-9 border-b border-b-[#B7CBE8] bg-[#EAF3FF] px-3 py-2 text-right text-[10px] font-extrabold uppercase tracking-[0.08em] text-[#09246B]">Volume</th>,
-                  ])}
+                  {columns
+                    .filter((column) => column.exchangeCode)
+                    .flatMap((column) => {
+                      const code = column.exchangeCode as string
+                      return EXCHANGE_SUB_COLUMNS.map((sub, i) => (
+                        <th
+                          key={`${code}-${sub}`}
+                          ref={(el) => {
+                            subHeaderRefs.current[`${code}-${sub}`] = el
+                          }}
+                          style={{ position: 'sticky', top: 44, ...pinnedStyle(column.key, subLeft(code, sub)) }}
+                          className={`sticky top-11 z-50 h-9 whitespace-nowrap border-b border-b-[#B7CBE8] ${
+                            i === 0 ? 'border-l-2 border-l-[#B8CBEA]' : ''
+                          } bg-[#EAF3FF] px-3 py-2 text-right text-[10px] font-extrabold uppercase tracking-[0.08em] text-[#09246B] ${pinnedHeadClass(column.key, sub)}`}
+                        >
+                          {sub === 'commission' ? 'Commission' : sub === 'lots' ? 'Lots' : 'Volume'}
+                        </th>
+                      ))
+                    })}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {isLoading ? (
                   <tr>
-                    <td colSpan={3 + exchangeCodes.length * 3} className="px-3 py-8 text-center">
+                    <td colSpan={Math.max(1, visibleCellCount)} className="px-3 py-8 text-center">
                       <div className="inline-block h-6 w-6 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
                     </td>
                   </tr>
                 ) : sorted.length === 0 ? (
                   <tr>
-                    <td colSpan={3 + exchangeCodes.length * 3} className="px-3 py-8 text-center text-sm text-slate-500">
+                    <td colSpan={Math.max(1, visibleCellCount)} className="px-3 py-8 text-center text-sm text-slate-500">
                       {brokerId && weekId
                         ? 'No exchange data found for this selection.'
                         : 'Select a broker and settlement week to view exchange data.'}
+                    </td>
+                  </tr>
+                ) : columns.length === 0 ? (
+                  <tr>
+                    <td className="px-3 py-8 text-center text-sm text-slate-500">
+                      All columns are hidden. Use the column manager to show some.
                     </td>
                   </tr>
                 ) : (
                   sorted.map(({ row }) => {
                     return (
                       <tr key={String(row.Login)} className="group hover:bg-slate-50">
-                        <td
-                          style={{ position: 'sticky', left: 0 }}
-                          className="sticky left-0 z-40 w-[84px] min-w-[84px] border-r border-slate-300 bg-white px-3 py-2.5 text-sm shadow-[3px_0_6px_rgba(15,23,42,0.08)] group-hover:bg-slate-50"
-                        >
-                          <button
-                            onClick={() => setSelectedLogin(row.Login)}
-                            className="font-semibold text-blue-600 hover:text-blue-800 hover:underline"
-                          >
-                            {row.Login}
-                          </button>
-                        </td>
-                        <td className="px-3 py-2.5 text-sm text-slate-700">{row.Name}</td>
-                        <td className="px-3 py-2.5 text-sm">
-                          <SignedValue value={row.AgentCommission} bold />
-                        </td>
-                        {exchangeCodes.flatMap((code) => {
-                          const exchange = row.Exchanges.find((item) => item.Exchange === code)
+                        {columns.flatMap((column) => {
+                          if (column.exchangeCode) {
+                            const code = column.exchangeCode
+                            const exchange = row.Exchanges.find((item) => item.Exchange === code)
+                            const values: Record<ExchangeSubColumn, number> = {
+                              commission: exchange?.Commission ?? 0,
+                              lots: exchange?.Lots ?? 0,
+                              volume: exchange?.Volume ?? 0,
+                            }
+                            return EXCHANGE_SUB_COLUMNS.map((sub, i) => (
+                              <td
+                                key={`${code}-${sub}`}
+                                style={pinnedStyle(column.key, subLeft(code, sub))}
+                                className={`${i === 0 ? 'border-l-2 border-[#D5E3F5]' : ''} px-3 py-2.5 text-right text-sm whitespace-nowrap ${pinnedBodyClass(column.key, sub)}`}
+                              >
+                                <SignedValue value={values[sub]} />
+                              </td>
+                            ))
+                          }
+                          if (column.key === 'login') {
+                            return [
+                              <td
+                                key="login"
+                                style={pinnedStyle('login')}
+                                className={`w-[84px] min-w-[84px] px-3 py-2.5 text-sm whitespace-nowrap ${pinnedBodyClass('login')}`}
+                              >
+                                <button
+                                  onClick={() => setSelectedLogin(row.Login)}
+                                  className="font-semibold text-blue-600 hover:text-blue-800 hover:underline"
+                                >
+                                  {row.Login}
+                                </button>
+                              </td>,
+                            ]
+                          }
+                          if (column.key === 'name') {
+                            return [
+                              <td key="name" style={pinnedStyle('name')} className={`px-3 py-2.5 text-sm text-slate-700 whitespace-nowrap ${pinnedBodyClass('name')}`}>
+                                {row.Name}
+                              </td>,
+                            ]
+                          }
                           return [
-                            <td key={`${code}-commission`} className="border-l-2 border-[#D5E3F5] px-3 py-2.5 text-right text-sm"><SignedValue value={exchange?.Commission ?? 0} /></td>,
-                            <td key={`${code}-lots`} className="px-3 py-2.5 text-right text-sm"><SignedValue value={exchange?.Lots ?? 0} /></td>,
-                            <td key={`${code}-volume`} className="px-3 py-2.5 text-right text-sm"><SignedValue value={exchange?.Volume ?? 0} /></td>,
+                            <td key="agentCommission" style={pinnedStyle('agentCommission')} className={`px-3 py-2.5 text-sm whitespace-nowrap ${pinnedBodyClass('agentCommission')}`}>
+                              <SignedValue value={row.AgentCommission} bold />
+                            </td>,
                           ]
                         })}
                       </tr>
@@ -335,25 +507,59 @@ const ExchangeReportView: React.FC<ExchangeReportViewProps> = ({
                   })
                 )}
               </tbody>
-              <tfoot>
-                <tr className="sticky bottom-0 z-50 border-t-2 border-slate-300 bg-slate-100 shadow-[0_-3px_8px_rgba(15,23,42,0.10)]">
-                  <td
-                    style={{ position: 'sticky', left: 0 }}
-                    className="sticky bottom-0 left-0 z-[60] w-[84px] min-w-[84px] border-r border-slate-300 bg-slate-100 px-3 py-3 text-sm font-bold text-slate-800 shadow-[3px_0_6px_rgba(15,23,42,0.08)]"
-                  >
-                    TOTALS
-                  </td>
-                  <td className="sticky bottom-0 z-50 bg-slate-100 px-3 py-3 text-sm font-semibold text-slate-700">
-                    {kpis.logins} login{kpis.logins === 1 ? '' : 's'}
-                  </td>
-                  <td className="sticky bottom-0 z-50 bg-slate-100 px-3 py-3 text-sm"><SignedValue value={kpis.agentCommission} bold /></td>
-                  {exchangeCodes.flatMap((code) => [
-                    <td key={`${code}-commission-total`} className="sticky bottom-0 z-50 border-l-2 border-[#B8CBEA] bg-slate-100 px-3 py-3 text-right text-sm"><SignedValue value={exchangeTotals[code]?.commission ?? 0} bold /></td>,
-                    <td key={`${code}-lots-total`} className="sticky bottom-0 z-50 bg-slate-100 px-3 py-3 text-right text-sm"><SignedValue value={exchangeTotals[code]?.lots ?? 0} bold /></td>,
-                    <td key={`${code}-volume-total`} className="sticky bottom-0 z-50 bg-slate-100 px-3 py-3 text-right text-sm"><SignedValue value={exchangeTotals[code]?.volume ?? 0} bold /></td>,
-                  ])}
-                </tr>
-              </tfoot>
+              {columns.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 border-slate-300 bg-slate-100">
+                    {columns.flatMap((column) => {
+                      // "TOTALS" label lives in the Login cell, or in the first visible cell when Login is hidden.
+                      const showTotalsLabel = column.key === 'login' || (firstVisibleKey === column.key && !columns.some((c) => c.key === 'login'))
+                      if (column.exchangeCode) {
+                        const code = column.exchangeCode
+                        const values: Record<ExchangeSubColumn, number> = {
+                          commission: exchangeTotals[code]?.commission ?? 0,
+                          lots: exchangeTotals[code]?.lots ?? 0,
+                          volume: exchangeTotals[code]?.volume ?? 0,
+                        }
+                        return EXCHANGE_SUB_COLUMNS.map((sub, i) => (
+                          <td
+                            key={`${code}-${sub}-total`}
+                            style={pinnedStyle(column.key, subLeft(code, sub))}
+                            className={`${i === 0 ? 'border-l-2 border-[#B8CBEA]' : ''} bg-slate-100 px-3 py-3 text-right text-sm whitespace-nowrap ${pinnedFootClass(column.key, sub)}`}
+                          >
+                            {showTotalsLabel && i === 0 && <span className="mr-2 font-bold text-slate-800">TOTALS</span>}
+                            <SignedValue value={values[sub]} bold />
+                          </td>
+                        ))
+                      }
+                      if (column.key === 'login') {
+                        return [
+                          <td
+                            key="login-total"
+                            style={pinnedStyle('login')}
+                            className={`w-[84px] min-w-[84px] bg-slate-100 px-3 py-3 text-sm font-bold text-slate-800 whitespace-nowrap ${pinnedFootClass('login')}`}
+                          >
+                            TOTALS
+                          </td>,
+                        ]
+                      }
+                      if (column.key === 'name') {
+                        return [
+                          <td key="name-total" style={pinnedStyle('name')} className={`bg-slate-100 px-3 py-3 text-sm font-semibold text-slate-700 whitespace-nowrap ${pinnedFootClass('name')}`}>
+                            {showTotalsLabel && <span className="mr-2 font-bold text-slate-800">TOTALS</span>}
+                            {kpis.logins} login{kpis.logins === 1 ? '' : 's'}
+                          </td>,
+                        ]
+                      }
+                      return [
+                        <td key="agent-total" style={pinnedStyle('agentCommission')} className={`bg-slate-100 px-3 py-3 text-sm whitespace-nowrap ${pinnedFootClass('agentCommission')}`}>
+                          {showTotalsLabel && <span className="mr-2 font-bold text-slate-800">TOTALS</span>}
+                          <SignedValue value={kpis.agentCommission} bold />
+                        </td>,
+                      ]
+                    })}
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
 
@@ -381,33 +587,6 @@ const ExchangeReportView: React.FC<ExchangeReportViewProps> = ({
 }
 
 // ─── Sub-components ────────────────────────────────────────────────
-const SortableHeader: React.FC<{
-  label: string
-  active: boolean
-  order: 'asc' | 'desc'
-  onClick: () => void
-  sticky?: boolean
-  rowSpan?: number
-}> = ({ label, active, order, onClick, sticky = false, rowSpan }) => (
-  <th
-    onClick={onClick}
-    style={sticky ? { position: 'sticky', top: 0, left: 0 } : { position: 'sticky', top: 0 }}
-    rowSpan={rowSpan}
-    className={`${sticky ? 'sticky left-0 z-[70] w-[84px] min-w-[84px] border-r border-[#8FB0E8] shadow-[3px_0_6px_rgba(15,23,42,0.14)]' : 'sticky top-0 z-50'} h-11 border-b border-[#245BC5] bg-[#2F6FE4] px-3 py-2.5 text-left text-xs font-extrabold uppercase tracking-[0.08em] text-white cursor-pointer select-none hover:bg-[#2563D4] ${
-      sticky ? '' : 'relative'
-    }`}
-  >
-    <div className="flex items-center gap-1.5">
-      <span>{label}</span>
-      {active ? (
-        <span className="text-[10px]">{order === 'asc' ? '↑' : '↓'}</span>
-      ) : (
-        <ChevronUpDownIcon className="w-3.5 h-3.5 opacity-70" />
-      )}
-    </div>
-  </th>
-)
-
 const ExchangeDetailModal: React.FC<{
   isOpen: boolean
   onClose: () => void

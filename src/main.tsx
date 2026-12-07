@@ -12,6 +12,11 @@ const queryClient = new QueryClient({
     queries: {
       retry: 1,
       refetchOnWindowFocus: false,
+      // Reuse recently loaded module data when navigating between sections.
+      // Mutations invalidate their query keys, and data refreshes after this
+      // short window, so navigation is fast without keeping data stale long.
+      staleTime: 60 * 1000,
+      cacheTime: 10 * 60 * 1000,
     },
   },
 })

@@ -1,5 +1,5 @@
 
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { Routes, Route } from 'react-router-dom'
 import { Toaster, toast } from 'react-hot-toast'
 import { motion, AnimatePresence } from 'framer-motion'
@@ -8,29 +8,36 @@ import ProtectedRoute from './components/ProtectedRoute'
 import { PermissionGate } from './components/PermissionGate'
 import { PermissionProvider } from './contexts/PermissionContext'
 import { usePermissions } from './contexts/PermissionContext'
-import Login from './pages/Login'
-import Users from './pages/Users'
-import Roles from './pages/Roles'
-import Brokers from './pages/Brokers'
-import BrokerProfiles from './pages/BrokerProfiles'
-import Groups from './pages/Groups'
-import Rules from './pages/Rules'
-import Settings from './pages/Settings'
-import AuditLogs from './pages/AuditLogs'
-import Logs from './pages/Logs'
-import ApiMetrics from './pages/ApiMetrics'
-
-import ModalTest from './components/ModalTest'
-import Dashboard from './pages/Dashboard'
-import CreateBroker from './pages/CreateBroker'
-import BrokerBills from './pages/BrokerBills'
-import BrokerExchange from './pages/BrokerExchange'
-import SettlementWeeks from './pages/SettlementWeeks'
-import Tutorials from './pages/Tutorials'
-import BrokerActivity from './pages/BrokerActivity'
-import TelegramBroadcasts from './pages/TelegramBroadcasts'
 import { MODULES, PERMISSIONS } from './utils/permissions'
 
+// Route-level splitting keeps the login/initial application bundle small and
+// downloads each module only when the user opens it.
+const Login = lazy(() => import('./pages/Login'))
+const Users = lazy(() => import('./pages/Users'))
+const Roles = lazy(() => import('./pages/Roles'))
+const Brokers = lazy(() => import('./pages/Brokers'))
+const BrokerProfiles = lazy(() => import('./pages/BrokerProfiles'))
+const Groups = lazy(() => import('./pages/Groups'))
+const Rules = lazy(() => import('./pages/Rules'))
+const Settings = lazy(() => import('./pages/Settings'))
+const AuditLogs = lazy(() => import('./pages/AuditLogs'))
+const Logs = lazy(() => import('./pages/Logs'))
+const ApiMetrics = lazy(() => import('./pages/ApiMetrics'))
+const ModalTest = lazy(() => import('./components/ModalTest'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const CreateBroker = lazy(() => import('./pages/CreateBroker'))
+const BrokerBills = lazy(() => import('./pages/BrokerBills'))
+const BrokerExchange = lazy(() => import('./pages/BrokerExchange'))
+const SettlementWeeks = lazy(() => import('./pages/SettlementWeeks'))
+const Tutorials = lazy(() => import('./pages/Tutorials'))
+const BrokerActivity = lazy(() => import('./pages/BrokerActivity'))
+const TelegramBroadcasts = lazy(() => import('./pages/TelegramBroadcasts'))
+
+const RouteLoading = () => (
+    <div className="flex min-h-[50vh] items-center justify-center" role="status" aria-label="Loading module">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-200 border-t-blue-600" />
+    </div>
+)
 
 const AccessDenied = ({ title }: { title: string }) => {
     useEffect(() => {
@@ -68,10 +75,38 @@ const ModuleRoute = ({ module, title, children }: { module: string; title: strin
 
 
 
+// After login, warm the module chunks so opening a module does not wait on a
+// chunk download. Module data is requested by each page when it opens.
+const Warmup = () => {
+    const { user } = usePermissions()
+
+    useEffect(() => {
+        if (!user) return
+        const run = () => {
+            void import('./pages/Brokers')
+            void import('./pages/Users')
+            void import('./pages/Groups')
+            void import('./pages/Roles')
+            void import('./pages/BrokerProfiles')
+            void import('./pages/Dashboard')
+        }
+        const w = window as any
+        const handle = w.requestIdleCallback ? w.requestIdleCallback(run, { timeout: 2000 }) : setTimeout(run, 300)
+        return () => {
+            if (w.cancelIdleCallback) w.cancelIdleCallback(handle)
+            else clearTimeout(handle)
+        }
+    }, [user])
+
+    return null
+}
+
 function App() {
     return (
         <PermissionProvider>
+            <Warmup />
             <AnimatePresence mode="wait">
+                <Suspense fallback={<RouteLoading />}>
                 <Routes>
                     <Route path="/login" element={<Login />} />
                     <Route path="/*" element={
@@ -111,6 +146,7 @@ function App() {
                         </ProtectedRoute>
                     } />
                 </Routes>
+                </Suspense>
             </AnimatePresence>
 
             <Toaster

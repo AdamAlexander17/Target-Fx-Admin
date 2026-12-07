@@ -8,7 +8,9 @@ import {
 } from '@heroicons/react/24/outline'
 import { groupService } from '../services/groupService'
 import { Group, CreateGroupData, UpdateGroupData, GroupFilters } from '../types'
-import GroupTable from '../components/GroupTable'
+import GroupTable, { GROUP_COLUMNS } from '../components/GroupTable'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings } from '../hooks/useColumnSettings'
 import GroupModal from '../components/GroupModal'
 import ConfirmationDialog from '../components/ui/ConfirmationDialog'
 import toast from 'react-hot-toast'
@@ -26,6 +28,8 @@ const Groups: React.FC = () => {
   const [pageSize, setPageSize] = useState(20)
   const [filters, setFilters] = useState<GroupFilters>({})
   const [viewMode] = useState<'table' | 'grid'>('table')
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('groups.table.columns.v2', GROUP_COLUMNS)
   // const [showFilters, setShowFilters] = useState(false)
   const [deleteConfirmation, setDeleteConfirmation] = useState<{
     isOpen: boolean
@@ -271,10 +275,13 @@ const Groups: React.FC = () => {
               currentPage={currentPage}
               onPageChange={setCurrentPage}
               viewMode={viewMode}
+              visibleColumns={columnSettings.visibleKeys}
+              pinnedColumns={columnSettings.pinnedKeys}
               topContent={
                 <div className="flex flex-col gap-3">
-                  {/* Row 1: search + actions */}
+                  {/* Row 1: search + column manager + actions */}
                   <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-2 flex-1 min-w-[220px]">
                     <div className="relative flex-1 min-w-[220px]">
                       <input
                         type="text"
@@ -284,6 +291,8 @@ const Groups: React.FC = () => {
                         className="w-full pl-9 pr-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-400 text-sm bg-white text-slate-900 placeholder-slate-400"
                       />
                       <MagnifyingGlassIcon className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" />
+                    </div>
+                    <ColumnManager settings={columnSettings} />
                     </div>
                     <button
                       onClick={handleRefresh}

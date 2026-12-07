@@ -17,6 +17,9 @@ import {
 import toast from 'react-hot-toast'
 import JSZip from 'jszip'
 import PageHeaderShell from '../components/layout/PageHeaderShell'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings, type ColumnOption } from '../hooks/useColumnSettings'
+import { usePinnedColumnOffsets, pinnedColumnClasses } from '../hooks/usePinnedColumnOffsets'
 import {
   billsService,
   BillRow,
@@ -55,6 +58,25 @@ const triggerBlobDownload = (blob: Blob, filename: string) => {
 
 type SortKey = 'login' | 'name' | 'brokerage' | 'gross' | 'net'
 
+// ─── Table columns ────────────────────────────────────────────────────
+// The row-select checkbox column is always rendered first and is not managed.
+export const BROKER_BILLS_ACTIONS_KEY = 'actions'
+
+export interface BrokerBillColumnDef extends ColumnOption {
+  sortKey?: SortKey
+  minWidth?: number
+}
+
+export const BROKER_BILLS_COLUMNS: BrokerBillColumnDef[] = [
+  { key: 'login', label: 'Login', defaultVisible: true, sortKey: 'login', minWidth: 110 },
+  { key: 'name', label: 'Name', defaultVisible: true, sortKey: 'name', minWidth: 160 },
+  { key: 'total_brokerage', label: 'Total Brokerage', defaultVisible: true, sortKey: 'brokerage', minWidth: 130 },
+  { key: 'total_gross', label: 'Total Gross', defaultVisible: true, sortKey: 'gross', minWidth: 120 },
+  { key: 'total_net', label: 'Total Net', defaultVisible: true, sortKey: 'net', minWidth: 120 },
+  { key: BROKER_BILLS_ACTIONS_KEY, label: 'Actions', defaultVisible: true, locked: true },
+]
+const billColumnByKey = new Map(BROKER_BILLS_COLUMNS.map((c) => [c.key, c]))
+
 // ─── Component ────────────────────────────────────────────────────────
 const BrokerBills: React.FC = () => {
   const { brokerId: brokerIdParam } = useParams<{ brokerId: string }>()
@@ -71,6 +93,17 @@ const BrokerBills: React.FC = () => {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [downloadMenu, setDownloadMenu] = useState<null | 'selected' | 'all'>(null)
   const [downloading, setDownloading] = useState(false)
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('broker-bills.table.columns.v2', BROKER_BILLS_COLUMNS)
+  const columns = useMemo(
+    () =>
+      columnSettings.visibleKeys
+        .map((k) => billColumnByKey.get(k))
+        .filter((c): c is BrokerBillColumnDef => Boolean(c)),
+    [columnSettings.visibleKeys]
+  )
+  const pinnedSet = useMemo(() => new Set(columnSettings.pinnedKeys), [columnSettings.pinnedKeys])
+  const lastPinnedKey = columnSettings.pinnedKeys[columnSettings.pinnedKeys.length - 1]
 
   // Debounce search
   useEffect(() => {
@@ -178,6 +211,50 @@ const BrokerBills: React.FC = () => {
     } else {
       setSortBy(key)
       setSortOrder('desc')
+    }
+  }
+
+  // Sticky-left offsets for pinned columns. The select column sits before the
+  // managed columns, so its width is the starting offset.
+  const SELECT_COLUMN_WIDTH = 40
+  const { offsets: stickyLeft, setHeaderRef } = usePinnedColumnOffsets(columnSettings.pinnedKeys, [
+    columnSettings.visibleKeys.join('|'),
+    rows,
+  ])
+  const pinnedCellStyle = (key: string): React.CSSProperties | undefined =>
+    pinnedSet.has(key) ? { left: SELECT_COLUMN_WIDTH + (stickyLeft[key] ?? 0) } : undefined
+  const pinnedHeadClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.head(key === lastPinnedKey) : '')
+  const pinnedBodyClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.body(key === lastPinnedKey) : '')
+
+  const renderBillCell = (key: string, r: BillRow): React.ReactNode => {
+    const net = Number(r.total_net)
+    const gross = Number(r.total_gross)
+    switch (key) {
+      case 'login':
+        return <span className="text-sm font-medium text-slate-800">{r.login}</span>
+      case 'name':
+        return <span className="text-sm text-slate-700">{r.name}</span>
+      case 'total_brokerage':
+        return <span className="text-sm text-slate-800">{formatINR(Number(r.total_brokerage))}</span>
+      case 'total_gross':
+        return <span className={`text-sm font-medium ${gross < 0 ? 'text-red-600' : 'text-slate-800'}`}>{formatINR(gross)}</span>
+      case 'total_net':
+        return <span className={`text-sm font-medium ${net < 0 ? 'text-red-600' : 'text-slate-800'}`}>{formatINR(net)}</span>
+      case BROKER_BILLS_ACTIONS_KEY:
+        return net !== 0 ? (
+          <button
+            onClick={() => handleRowDownload(r.login)}
+            disabled={downloading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+          >
+            <ArrowDownTrayIcon className="w-3.5 h-3.5" />
+            Download
+          </button>
+        ) : (
+          <span className="text-xs text-slate-400">—</span>
+        )
+      default:
+        return <span className="text-xs text-slate-400">—</span>
     }
   }
 
@@ -452,6 +529,7 @@ const BrokerBills: React.FC = () => {
         <div className="bg-white rounded-xl border border-slate-300 shadow-sm overflow-hidden">
           {/* Toolbar */}
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 px-3 py-3 border-b border-slate-200">
+            <div className="flex items-center gap-2 w-full md:w-auto">
             <div className="relative w-full md:w-80">
               <MagnifyingGlassIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -468,6 +546,8 @@ const BrokerBills: React.FC = () => {
               >
                 <MagnifyingGlassIcon className="w-3.5 h-3.5" />
               </button>
+            </div>
+            <ColumnManager settings={columnSettings} />
             </div>
 
             <div className="flex items-center gap-3 text-sm text-slate-600">
@@ -512,11 +592,14 @@ const BrokerBills: React.FC = () => {
           </div>
 
           {/* Table */}
-          <div className="overflow-auto no-scrollbar max-h-[calc(100vh-220px)]">
-            <table className="w-full">
-              <thead className="sticky top-0 z-10 bg-blue-600 text-white">
+          <div className="overflow-auto thin-scrollbar max-h-[calc(100vh-220px)]">
+            <table className="w-full min-w-full border-separate border-spacing-0">
+              <thead className="sticky top-0 z-10 text-white">
                 <tr>
-                  <th className="px-3 py-2.5 text-left w-10">
+                  <th
+                    className="sticky left-0 z-20 px-3 py-2.5 text-left bg-blue-600 border-b border-blue-700"
+                    style={{ width: SELECT_COLUMN_WIDTH, minWidth: SELECT_COLUMN_WIDTH }}
+                  >
                     <input
                       type="checkbox"
                       checked={allDownloadableSelected}
@@ -524,52 +607,44 @@ const BrokerBills: React.FC = () => {
                       className="w-4 h-4 rounded cursor-pointer accent-blue-700"
                     />
                   </th>
-                  <SortableHeader
-                    label="Login"
-                    active={sortBy === 'login'}
-                    order={sortOrder}
-                    onClick={() => handleSort('login')}
-                  />
-                  <SortableHeader
-                    label="Name"
-                    active={sortBy === 'name'}
-                    order={sortOrder}
-                    onClick={() => handleSort('name')}
-                  />
-                  <SortableHeader
-                    label="Total Brokerage"
-                    active={sortBy === 'brokerage'}
-                    order={sortOrder}
-                    onClick={() => handleSort('brokerage')}
-                  />
-                  <SortableHeader
-                    label="Total Gross"
-                    active={sortBy === 'gross'}
-                    order={sortOrder}
-                    onClick={() => handleSort('gross')}
-                  />
-                  <SortableHeader
-                    label="Total Net"
-                    active={sortBy === 'net'}
-                    order={sortOrder}
-                    onClick={() => handleSort('net')}
-                  />
-                  <th className="px-3 py-2.5 text-left text-xs font-bold uppercase tracking-wide">
-                    Actions
-                  </th>
+                  {columns.map((column) => {
+                    const sortable = Boolean(column.sortKey)
+                    const active = sortable && sortBy === column.sortKey
+                    return (
+                      <th
+                        key={column.key}
+                        ref={setHeaderRef(column.key)}
+                        onClick={sortable ? () => handleSort(column.sortKey as SortKey) : undefined}
+                        style={{ ...pinnedCellStyle(column.key), minWidth: column.minWidth }}
+                        className={`px-3 py-2.5 text-left text-xs font-bold uppercase tracking-wide whitespace-nowrap bg-blue-600 border-b border-blue-700 ${
+                          sortable ? 'cursor-pointer select-none hover:bg-blue-700' : ''
+                        } ${pinnedHeadClass(column.key)} ${column.key === 'actions' ? pinnedColumnClasses.actionsHeadPlain : ''}`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{column.label}</span>
+                          {sortable &&
+                            (active ? (
+                              <span className="text-[10px]">{sortOrder === 'asc' ? '↑' : '↓'}</span>
+                            ) : (
+                              <ChevronUpDownIcon className="w-3.5 h-3.5 opacity-70" />
+                            ))}
+                        </div>
+                      </th>
+                    )
+                  })}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
+              <tbody>
                 {billsLoading ? (
                   <tr>
-                    <td colSpan={7} className="px-3 py-8 text-center">
+                    <td colSpan={columns.length + 1} className="px-3 py-8 text-center">
                       <div className="inline-block h-6 w-6 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
                     </td>
                   </tr>
                 ) : rows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={columns.length + 1}
                       className="px-3 py-8 text-center text-sm text-slate-500"
                     >
                       No bills found for this week.
@@ -578,14 +653,13 @@ const BrokerBills: React.FC = () => {
                 ) : (
                   rows.map((r) => {
                     const key = String(r.login)
-                    const net = Number(r.total_net)
-                    const gross = Number(r.total_gross)
-                    const isNegNet = net < 0
-                    const isNegGross = gross < 0
-                    const isZeroNet = net === 0
+                    const isZeroNet = Number(r.total_net) === 0
                     return (
-                      <tr key={key} className="hover:bg-slate-50">
-                        <td className="px-3 py-2.5">
+                      <tr key={key} className="group/row hover:bg-slate-50">
+                        <td
+                          className="sticky left-0 z-[5] bg-white group-hover/row:bg-slate-50 px-3 py-2.5 border-b border-slate-200"
+                          style={{ width: SELECT_COLUMN_WIDTH, minWidth: SELECT_COLUMN_WIDTH }}
+                        >
                           <input
                             type="checkbox"
                             disabled={isZeroNet}
@@ -594,43 +668,19 @@ const BrokerBills: React.FC = () => {
                             className="w-4 h-4 rounded cursor-pointer accent-blue-600 disabled:opacity-30 disabled:cursor-not-allowed"
                           />
                         </td>
-                        <td className="px-3 py-2.5 text-sm font-medium text-slate-800">
-                          {r.login}
-                        </td>
-                        <td className="px-3 py-2.5 text-sm text-slate-700">
-                          {r.name}
-                        </td>
-                        <td className="px-3 py-2.5 text-sm text-slate-800">
-                          {formatINR(Number(r.total_brokerage))}
-                        </td>
-                        <td
-                          className={`px-3 py-2.5 text-sm font-medium ${
-                            isNegGross ? 'text-red-600' : 'text-slate-800'
-                          }`}
-                        >
-                          {formatINR(gross)}
-                        </td>
-                        <td
-                          className={`px-3 py-2.5 text-sm font-medium ${
-                            isNegNet ? 'text-red-600' : 'text-slate-800'
-                          }`}
-                        >
-                          {formatINR(net)}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          {!isZeroNet ? (
-                            <button
-                              onClick={() => handleRowDownload(r.login)}
-                              disabled={downloading}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                        {columns.map((column) => {
+                          return (
+                            <td
+                              key={column.key}
+                              style={pinnedCellStyle(column.key)}
+                              className={`px-3 py-2.5 whitespace-nowrap border-b border-slate-200 group-hover/row:bg-slate-50 ${pinnedBodyClass(column.key)} ${column.key === 'actions' ? pinnedColumnClasses.actionsBodyPlain : ''} ${
+                                ''
+                              }`}
                             >
-                              <ArrowDownTrayIcon className="w-3.5 h-3.5" />
-                              Download
-                            </button>
-                          ) : (
-                            <span className="text-xs text-slate-400">—</span>
-                          )}
-                        </td>
+                              {renderBillCell(column.key, r)}
+                            </td>
+                          )
+                        })}
                       </tr>
                     )
                   })
@@ -689,26 +739,5 @@ const KpiCard: React.FC<{
     </div>
   )
 }
-
-const SortableHeader: React.FC<{
-  label: string
-  active: boolean
-  order: 'asc' | 'desc'
-  onClick: () => void
-}> = ({ label, active, order, onClick }) => (
-  <th
-    onClick={onClick}
-    className="px-3 py-2.5 text-left text-xs font-bold uppercase tracking-wide cursor-pointer select-none hover:bg-blue-700"
-  >
-    <div className="flex items-center gap-1.5">
-      <span>{label}</span>
-      {active ? (
-        <span className="text-[10px]">{order === 'asc' ? '↑' : '↓'}</span>
-      ) : (
-        <ChevronUpDownIcon className="w-3.5 h-3.5 opacity-70" />
-      )}
-    </div>
-  </th>
-)
 
 export default BrokerBills

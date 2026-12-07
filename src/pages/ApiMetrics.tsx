@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import Loader from '../components/ui/Loader'
 import { metricsService } from '../services/metricsService'
 import type { ApiMetric } from '../types/metrics'
@@ -6,15 +7,38 @@ import toast from 'react-hot-toast'
 import { ArrowUpIcon, ArrowDownIcon, ClockIcon, ServerIcon, ArrowUpTrayIcon, ArrowDownTrayIcon, ChartBarIcon, BoltIcon } from '@heroicons/react/24/outline'
 import { motion } from 'framer-motion'
 import PageHeaderShell from '../components/layout/PageHeaderShell'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings, type ColumnOption } from '../hooks/useColumnSettings'
+import { usePinnedColumnOffsets, pinnedColumnClasses } from '../hooks/usePinnedColumnOffsets'
 
 type SortField = keyof ApiMetric
 type SortOrder = 'asc' | 'desc'
+
+// ─── Columns (every field of ApiMetric) ──────────────────────────────
+interface MetricColumnDef extends ColumnOption {
+  key: keyof ApiMetric
+  align: 'left' | 'right'
+  minWidth?: number
+}
+
+export const API_METRIC_COLUMNS: MetricColumnDef[] = [
+  { key: 'path', label: 'API Path', defaultVisible: true, align: 'left', minWidth: 280 },
+  { key: 'total_calls', label: 'Calls', defaultVisible: true, align: 'right', minWidth: 100 },
+  { key: 'avg_time_ms', label: 'Avg Time', defaultVisible: true, align: 'right', minWidth: 110 },
+  { key: 'min_time_ms', label: 'Min Time', defaultVisible: true, align: 'right', minWidth: 110 },
+  { key: 'max_time_ms', label: 'Max Time', defaultVisible: true, align: 'right', minWidth: 110 },
+  { key: 'total_sent_bytes', label: 'Data Sent', defaultVisible: true, align: 'right', minWidth: 110 },
+  { key: 'total_received_bytes', label: 'Data Received', defaultVisible: true, align: 'right', minWidth: 130 },
+]
+
+const metricColumnByKey = new Map(API_METRIC_COLUMNS.map((c) => [c.key as string, c]))
 
 export default function ApiMetrics() {
   const [metrics, setMetrics] = useState<ApiMetric[]>([])
   const [loading, setLoading] = useState(true)
   const [sortField, setSortField] = useState<SortField>('total_calls')
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc')
+  const columnSettings = useColumnSettings('api-metrics.table.columns.v2', API_METRIC_COLUMNS)
 
   useEffect(() => {
     fetchMetrics()
@@ -69,6 +93,44 @@ export default function ApiMetrics() {
     if (ms < 1) return `${ms.toFixed(2)} ms`
     if (ms < 1000) return `${ms.toFixed(2)} ms`
     return `${(ms / 1000).toFixed(2)} s`
+  }
+
+  // Column management (show/hide, order, pin)
+  const columns = useMemo(
+    () => columnSettings.visibleKeys.map((k) => metricColumnByKey.get(k)).filter((c): c is MetricColumnDef => Boolean(c)),
+    [columnSettings.visibleKeys]
+  )
+  const pinnedSet = useMemo(() => new Set(columnSettings.pinnedKeys), [columnSettings.pinnedKeys])
+  const lastPinnedKey = columnSettings.pinnedKeys[columnSettings.pinnedKeys.length - 1]
+  const { offsets: stickyLeft, setHeaderRef } = usePinnedColumnOffsets(columnSettings.pinnedKeys, [columnSettings.visibleKeys.join('|'), sortedMetrics.length])
+  const pinnedCellStyle = (key: string): CSSProperties | undefined =>
+    pinnedSet.has(key) ? { left: stickyLeft[key] ?? 0 } : undefined
+  const pinnedHeadClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.head(key === lastPinnedKey) : '')
+  const pinnedBodyClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.body(key === lastPinnedKey) : '')
+
+  const renderMetricCell = (key: keyof ApiMetric, metric: ApiMetric): ReactNode => {
+    switch (key) {
+      case 'path':
+        return (
+          <code className="block w-full max-w-[260px] truncate rounded-full bg-blue-50 px-3 py-1 text-left font-mono text-xs text-blue-700 border border-blue-200" title={metric.path}>
+            {metric.path}
+          </code>
+        )
+      case 'total_calls':
+        return <span className="text-sm font-semibold text-slate-700">{metric.total_calls.toLocaleString()}</span>
+      case 'avg_time_ms':
+        return <span className="text-sm font-semibold text-slate-700">{formatTime(metric.avg_time_ms)}</span>
+      case 'min_time_ms':
+        return <span className="text-sm font-semibold text-amber-600">{formatTime(metric.min_time_ms)}</span>
+      case 'max_time_ms':
+        return <span className="text-sm font-semibold text-rose-600">{formatTime(metric.max_time_ms)}</span>
+      case 'total_sent_bytes':
+        return <span className="text-sm font-semibold text-slate-700">{formatBytes(metric.total_sent_bytes)}</span>
+      case 'total_received_bytes':
+        return <span className="text-sm font-semibold text-slate-700">{formatBytes(metric.total_received_bytes)}</span>
+      default:
+        return <span className="text-slate-300 text-xs">—</span>
+    }
   }
 
   const SortIcon = ({ field }: { field: SortField }) => {
@@ -249,6 +311,8 @@ export default function ApiMetrics() {
             <h2 className="text-lg font-bold text-slate-900">Endpoint Performance</h2>
             <p className="mt-1 text-sm text-slate-500">Detailed metrics for each API endpoint</p>
           </div>
+          <div className="flex items-center gap-2">
+          <ColumnManager settings={columnSettings} align="right" />
           <button
             onClick={fetchMetrics}
             className="group flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:bg-white"
@@ -259,111 +323,50 @@ export default function ApiMetrics() {
             </svg>
             <span>Refresh</span>
           </button>
+          </div>
         </div>
-        <div className="w-full overflow-auto no-scrollbar max-h-[calc(100vh-220px)]">
-          <table className="w-full table-fixed divide-y divide-slate-200">
-            <colgroup>
-              <col style={{ width: '34%' }} />
-              <col style={{ width: '10%' }} />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '12%' }} />
-            </colgroup>
-            <thead className="bg-white">
+        <div className="w-full overflow-auto thin-scrollbar max-h-[calc(100vh-220px)]">
+          <table className="w-full min-w-full border-separate border-spacing-0">
+            <thead className="sticky top-0 z-10">
               <tr>
-                <th
-                  onClick={() => handleSort('path')}
-                  className="group cursor-pointer px-3 py-3 text-left text-[11px] font-bold uppercase tracking-[0.14em] text-slate-600 transition-colors duration-150 hover:bg-slate-50"
-                >
-                  <div className="flex items-center space-x-2">
-                    <span>API Path</span>
-                    <SortIcon field="path" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('total_calls')}
-                  className="group cursor-pointer px-2 py-3 text-right text-[11px] font-bold uppercase tracking-[0.14em] text-slate-600 transition-colors duration-150 hover:bg-slate-50"
-                >
-                  <div className="flex items-center justify-end space-x-2">
-                    <span>Calls</span>
-                    <SortIcon field="total_calls" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('avg_time_ms')}
-                  className="group cursor-pointer px-2 py-3 text-right text-[11px] font-bold uppercase tracking-[0.14em] text-slate-600 transition-colors duration-150 hover:bg-slate-50"
-                >
-                  <div className="flex items-center justify-end space-x-2">
-                    <span>Avg Time</span>
-                    <SortIcon field="avg_time_ms" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('min_time_ms')}
-                  className="group cursor-pointer px-2 py-3 text-right text-[11px] font-bold uppercase tracking-[0.14em] text-slate-600 transition-colors duration-150 hover:bg-slate-50"
-                >
-                  <div className="flex items-center justify-end space-x-2">
-                    <span>Min Time</span>
-                    <SortIcon field="min_time_ms" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('max_time_ms')}
-                  className="group cursor-pointer px-2 py-3 text-right text-[11px] font-bold uppercase tracking-[0.14em] text-slate-600 transition-colors duration-150 hover:bg-slate-50"
-                >
-                  <div className="flex items-center justify-end space-x-2">
-                    <span>Max Time</span>
-                    <SortIcon field="max_time_ms" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('total_sent_bytes')}
-                  className="group cursor-pointer px-2 py-3 text-right text-[11px] font-bold uppercase tracking-[0.14em] text-slate-600 transition-colors duration-150 hover:bg-slate-50"
-                >
-                  <div className="flex items-center justify-end space-x-2">
-                    <span>Data Sent</span>
-                    <SortIcon field="total_sent_bytes" />
-                  </div>
-                </th>
-                <th
-                  onClick={() => handleSort('total_received_bytes')}
-                  className="group cursor-pointer px-3 py-3 text-right text-[11px] font-bold uppercase tracking-[0.14em] text-slate-600 transition-colors duration-150 hover:bg-slate-50"
-                >
-                  <div className="flex items-center justify-end space-x-2">
-                    <span>Data Received</span>
-                    <SortIcon field="total_received_bytes" />
-                  </div>
-                </th>
+                {columns.map((column) => {
+                  const right = column.align === 'right'
+                  return (
+                    <th
+                      key={column.key}
+                      ref={setHeaderRef(column.key)}
+                      onClick={() => handleSort(column.key)}
+                      style={{ ...pinnedCellStyle(column.key), minWidth: column.minWidth }}
+                      className={`group cursor-pointer px-3 py-2.5 ${right ? 'text-right' : 'text-left'} text-[11px] font-bold uppercase tracking-[0.14em] text-white whitespace-nowrap bg-blue-600 border-b border-blue-700 transition-colors duration-150 hover:bg-blue-700 ${pinnedHeadClass(column.key)}`}
+                    >
+                      <div className={`flex items-center space-x-2 ${right ? 'justify-end' : ''}`}>
+                        <span>{column.label}</span>
+                        <SortIcon field={column.key} />
+                      </div>
+                    </th>
+                  )
+                })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 bg-white">
+            <tbody className="bg-white">
+              {columns.length === 0 && sortedMetrics.length > 0 && (
+                <tr>
+                  <td className="px-4 py-10 text-center text-sm text-slate-500">
+                    All columns are hidden. Use the column manager to show some.
+                  </td>
+                </tr>
+              )}
               {sortedMetrics.map((metric, index) => (
-                <tr key={index} className="group transition-colors duration-150 hover:bg-white/80">
-                  <td className="px-3 py-3">
-                    <code className="block w-full max-w-[260px] truncate rounded-full bg-blue-50 px-3 py-1 text-left font-mono text-xs text-blue-700 border border-blue-200" title={metric.path}>
-                      {metric.path}
-                    </code>
-                  </td>
-                  <td className="px-2 py-3 whitespace-nowrap text-right text-sm font-semibold text-slate-700">
-                    {metric.total_calls.toLocaleString()}
-                  </td>
-                  <td className="px-2 py-3 whitespace-nowrap text-right text-sm font-semibold text-slate-700">
-                    {formatTime(metric.avg_time_ms)}
-                  </td>
-                  <td className="px-2 py-3 whitespace-nowrap text-right text-sm font-semibold text-amber-600">
-                    {formatTime(metric.min_time_ms)}
-                  </td>
-                  <td className="px-2 py-3 whitespace-nowrap text-right text-sm font-semibold text-rose-600">
-                    {formatTime(metric.max_time_ms)}
-                  </td>
-                  <td className="px-2 py-3 whitespace-nowrap text-right text-sm font-semibold text-slate-700">
-                    {formatBytes(metric.total_sent_bytes)}
-                  </td>
-                  <td className="px-3 py-3 whitespace-nowrap text-right text-sm font-semibold text-slate-700">
-                    {formatBytes(metric.total_received_bytes)}
-                  </td>
+                <tr key={index} className="group/row transition-colors duration-150 hover:bg-slate-50">
+                  {columns.map((column) => (
+                    <td
+                      key={column.key}
+                      style={pinnedCellStyle(column.key)}
+                      className={`px-3 py-3 whitespace-nowrap ${column.align === 'right' ? 'text-right' : 'text-left'} border-b border-slate-200 group-hover/row:bg-slate-50 ${pinnedBodyClass(column.key)}`}
+                    >
+                      {renderMetricCell(column.key, metric)}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from 'react-query'
 import toast from 'react-hot-toast'
@@ -22,6 +22,54 @@ import BroadcastComposer from '../components/telegram/BroadcastComposer'
 import BroadcastDetailModal from '../components/telegram/BroadcastDetailModal'
 import { StatusBadge, AudienceBadge, ProgressBar, fmtDateTime } from '../components/telegram/broadcastUi'
 import { telegramBroadcastService, Broadcast } from '../services/telegramBroadcastService'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings, type ColumnOption } from '../hooks/useColumnSettings'
+import { usePinnedColumnOffsets, pinnedColumnClasses } from '../hooks/usePinnedColumnOffsets'
+
+// ---------------------------------------------------------------------------
+// Column definitions (every field of the Broadcast type)
+// ---------------------------------------------------------------------------
+
+const BROADCAST_ACTIONS_COLUMN_KEY = 'actions'
+
+interface BroadcastColumnDef extends ColumnOption {
+  align?: 'left' | 'center' | 'right'
+  minWidth?: number
+  /** Allow text wrapping (long values). */
+  wrap?: boolean
+}
+
+export const BROADCAST_COLUMNS: BroadcastColumnDef[] = [
+  { key: 'broadcast', label: 'Broadcast', defaultVisible: true, align: 'left', minWidth: 220 },
+  { key: 'audience', label: 'Audience', defaultVisible: true, align: 'center', minWidth: 120 },
+  { key: 'status', label: 'Status', defaultVisible: true, align: 'center', minWidth: 110 },
+  { key: 'delivery', label: 'Delivery', defaultVisible: true, align: 'left', minWidth: 224 },
+  { key: 'created', label: 'Created', defaultVisible: true, align: 'left', minWidth: 160 },
+  { key: 'id', label: 'ID', defaultVisible: false, align: 'center', minWidth: 60 },
+  { key: 'message_html', label: 'Message', defaultVisible: false, align: 'left', minWidth: 260, wrap: true },
+  { key: 'buttons', label: 'Buttons', defaultVisible: false, align: 'center', minWidth: 90 },
+  { key: 'media', label: 'Media', defaultVisible: false, align: 'center', minWidth: 90 },
+  { key: 'is_test', label: 'Test', defaultVisible: false, align: 'center', minWidth: 70 },
+  { key: 'total', label: 'Recipients', defaultVisible: false, align: 'center', minWidth: 100 },
+  { key: 'sent', label: 'Sent', defaultVisible: false, align: 'center', minWidth: 80 },
+  { key: 'failed', label: 'Failed', defaultVisible: false, align: 'center', minWidth: 80 },
+  { key: 'pending', label: 'Pending', defaultVisible: false, align: 'center', minWidth: 80 },
+  { key: 'created_by', label: 'Created By', defaultVisible: false, align: 'left', minWidth: 120 },
+  { key: 'created_at', label: 'Created At', defaultVisible: false, align: 'left', minWidth: 150 },
+  { key: 'finished_at', label: 'Finished At', defaultVisible: false, align: 'left', minWidth: 150 },
+  { key: 'unsent_at', label: 'Unsent At', defaultVisible: false, align: 'left', minWidth: 150 },
+  { key: BROADCAST_ACTIONS_COLUMN_KEY, label: 'Actions', defaultVisible: true, locked: true, align: 'center', minWidth: 80 },
+]
+
+const broadcastColumnByKey = new Map(BROADCAST_COLUMNS.map((c) => [c.key, c]))
+
+const alignClass = (align?: 'left' | 'center' | 'right') =>
+  align === 'left' ? 'text-left' : align === 'right' ? 'text-right' : 'text-center'
+
+/** Plain-text preview of the stored Telegram HTML message. */
+const stripHtml = (html: string) => (html || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+
+const Muted = () => <span className="text-slate-300 text-xs">—</span>
 
 const errMsg = (e: any, fallback: string) => e?.response?.data?.error || e?.response?.data?.message || fallback
 
@@ -32,6 +80,8 @@ const TelegramBroadcasts: React.FC = () => {
   const [limit, setLimit] = useState(20)
   const [composerOpen, setComposerOpen] = useState(false)
   const [detailId, setDetailId] = useState<number | null>(null)
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('telegram-broadcasts.table.columns.v2', BROADCAST_COLUMNS)
 
   const { data: list, isLoading, isFetching, refetch } = useQuery(
     ['tg-broadcasts', page, limit],
@@ -49,6 +99,118 @@ const TelegramBroadcasts: React.FC = () => {
   const botRunning = list?.bot_running ?? aud?.bot_running
   const totalPages = Math.max(1, Math.ceil((list?.total ?? 0) / limit))
   const broadcasts = list?.broadcasts ?? []
+
+  const columns = useMemo(
+    () => columnSettings.visibleKeys.map((k) => broadcastColumnByKey.get(k)).filter((c): c is BroadcastColumnDef => Boolean(c)),
+    [columnSettings.visibleKeys]
+  )
+  const pinnedSet = useMemo(() => new Set(columnSettings.pinnedKeys), [columnSettings.pinnedKeys])
+  const pinnedInOrder = useMemo(() => columns.filter((c) => pinnedSet.has(c.key) && !c.locked).map((c) => c.key), [columns, pinnedSet])
+  const lastPinnedKey = pinnedInOrder[pinnedInOrder.length - 1]
+  const { offsets: stickyLeft, setHeaderRef } = usePinnedColumnOffsets(pinnedInOrder, [columnSettings.visibleKeys.join('|'), broadcasts])
+
+  const pinnedCellStyle = (key: string): React.CSSProperties | undefined =>
+    pinnedSet.has(key) ? { left: stickyLeft[key] ?? 0 } : undefined
+  const pinnedHeadClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.head(key === lastPinnedKey) : '')
+  const pinnedBodyClass = (key: string) => (pinnedSet.has(key) ? pinnedColumnClasses.body(key === lastPinnedKey) : '')
+
+  const renderCell = (column: BroadcastColumnDef, b: Broadcast): React.ReactNode => {
+    switch (column.key) {
+      case 'broadcast':
+        return (
+          <div className="flex items-center gap-2">
+            {b.media && (
+              <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-slate-100 text-slate-500" title={b.media.kind}>
+                {b.media.kind === 'video' ? <VideoCameraIcon className="h-4 w-4" /> : <PhotoIcon className="h-4 w-4" />}
+              </span>
+            )}
+            <div className="min-w-0 max-w-[280px]">
+              <p className="truncate font-semibold text-slate-900">{b.title || 'Untitled broadcast'}</p>
+              <p className="truncate text-xs text-slate-500">
+                #{b.id}{b.buttons.length > 0 && ` · ${b.buttons.length} button${b.buttons.length > 1 ? 's' : ''}`}
+              </p>
+            </div>
+          </div>
+        )
+      case 'audience':
+        return <AudienceBadge audience={b.audience} isTest={b.is_test} />
+      case 'status':
+        return <StatusBadge status={b.status} unsent={!!b.unsent_at} />
+      case 'delivery':
+        return (
+          <>
+            <ProgressBar sent={b.sent} failed={b.failed} total={b.total} compact />
+            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
+              <span className="font-semibold text-green-600">{b.sent}</span>/{b.total} sent
+              {b.failed > 0 && <> · <span className="font-semibold text-red-600">{b.failed}</span> failed</>}
+              {b.pending > 0 && <> · {b.pending} pending</>}
+            </p>
+          </>
+        )
+      case 'created':
+        return (
+          <div className="text-xs text-slate-600">
+            <p>{fmtDateTime(b.created_at)}</p>
+            <p className="text-slate-400">by {b.created_by || '—'}</p>
+          </div>
+        )
+      case 'id':
+        return <span className="text-xs font-mono text-slate-700 tabular-nums">{b.id}</span>
+      case 'message_html': {
+        const text = stripHtml(b.message_html)
+        return text ? <p className="text-xs text-slate-600 line-clamp-2 break-words max-w-md" title={text}>{text}</p> : <Muted />
+      }
+      case 'buttons':
+        return <span className="text-xs text-slate-700 tabular-nums">{b.buttons.length}</span>
+      case 'media':
+        return b.media ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold capitalize text-slate-600">
+            {b.media.kind === 'video' ? <VideoCameraIcon className="h-3.5 w-3.5" /> : <PhotoIcon className="h-3.5 w-3.5" />}
+            {b.media.kind}
+          </span>
+        ) : (
+          <Muted />
+        )
+      case 'is_test':
+        return (
+          <span
+            className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+              b.is_test ? 'bg-amber-50 text-amber-700 border-amber-100' : 'bg-slate-50 text-slate-500 border-slate-200'
+            }`}
+          >
+            {b.is_test ? 'Yes' : 'No'}
+          </span>
+        )
+      case 'total':
+        return <span className="text-xs text-slate-700 tabular-nums">{b.total}</span>
+      case 'sent':
+        return <span className="text-xs font-semibold text-green-600 tabular-nums">{b.sent}</span>
+      case 'failed':
+        return <span className={`text-xs tabular-nums ${b.failed > 0 ? 'font-semibold text-red-600' : 'text-slate-700'}`}>{b.failed}</span>
+      case 'pending':
+        return <span className="text-xs text-slate-700 tabular-nums">{b.pending}</span>
+      case 'created_by':
+        return b.created_by ? <span className="text-xs text-slate-700">{b.created_by}</span> : <Muted />
+      case 'created_at':
+        return <span className="text-xs text-slate-600">{fmtDateTime(b.created_at)}</span>
+      case 'finished_at':
+        return b.finished_at ? <span className="text-xs text-slate-600">{fmtDateTime(b.finished_at)}</span> : <Muted />
+      case 'unsent_at':
+        return b.unsent_at ? <span className="text-xs text-slate-600">{fmtDateTime(b.unsent_at)}</span> : <Muted />
+      case BROADCAST_ACTIONS_COLUMN_KEY:
+        return (
+          <button
+            onClick={(e) => { e.stopPropagation(); setDetailId(b.id) }}
+            className="rounded-lg bg-blue-50 p-1.5 text-blue-600 transition-colors hover:bg-blue-700 hover:text-white"
+            title="View details"
+          >
+            <EyeIcon className="h-4 w-4" />
+          </button>
+        )
+      default:
+        return <Muted />
+    }
+  }
 
   const handleSent = (b: Broadcast) => {
     qc.invalidateQueries('tg-broadcasts')
@@ -140,6 +302,7 @@ const TelegramBroadcasts: React.FC = () => {
               Broadcast History <span className="font-normal text-slate-500">({list?.total ?? 0})</span>
             </h3>
             <div className="flex items-center gap-3 text-xs text-slate-600">
+              <ColumnManager settings={columnSettings} align="right" />
               <span>Show</span>
               <select
                 value={limit}
@@ -171,59 +334,45 @@ const TelegramBroadcasts: React.FC = () => {
               </button>
             </div>
           ) : (
-            <div className="overflow-auto no-scrollbar max-h-[calc(100vh-220px)]">
-              <table className="w-full text-sm">
-                <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-600">
+            <div className="overflow-auto thin-scrollbar max-h-[calc(100vh-220px)]">
+              <table className="w-full min-w-full border-separate border-spacing-0 text-sm">
+                <thead className="sticky top-0 z-10 text-[11px] font-bold uppercase tracking-wide text-slate-600">
                   <tr>
-                    <th className="px-4 py-2.5 text-left">Broadcast</th>
-                    <th className="px-3 py-2.5 text-center">Audience</th>
-                    <th className="px-3 py-2.5 text-center">Status</th>
-                    <th className="w-56 px-3 py-2.5 text-left">Delivery</th>
-                    <th className="px-3 py-2.5 text-left">Created</th>
-                    <th className="px-3 py-2.5 text-center">Actions</th>
+                    {columns.map((column) => {
+                      return (
+                        <th
+                          key={column.key}
+                          ref={setHeaderRef(column.key)}
+                          style={{ ...pinnedCellStyle(column.key), minWidth: column.minWidth }}
+                          className={`px-3 py-2.5 whitespace-nowrap bg-slate-50 border-b border-slate-200 ${alignClass(column.align)} ${pinnedHeadClass(column.key)} ${column.key === 'actions' ? pinnedColumnClasses.actionsHeadPlain : ''}`}
+                        >
+                          {column.label}
+                        </th>
+                      )
+                    })}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody>
+                  {columns.length === 0 && (
+                    <tr>
+                      <td className="px-4 py-10 text-center text-sm text-slate-500">
+                        All columns are hidden. Use the column manager to show some.
+                      </td>
+                    </tr>
+                  )}
                   {broadcasts.map((b) => (
-                    <tr key={b.id} className="cursor-pointer hover:bg-slate-50/70" onClick={() => setDetailId(b.id)}>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2">
-                          {b.media && (
-                            <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md bg-slate-100 text-slate-500" title={b.media.kind}>
-                              {b.media.kind === 'video' ? <VideoCameraIcon className="h-4 w-4" /> : <PhotoIcon className="h-4 w-4" />}
-                            </span>
-                          )}
-                          <div className="min-w-0">
-                            <p className="truncate font-semibold text-slate-900">{b.title || 'Untitled broadcast'}</p>
-                            <p className="truncate text-xs text-slate-500">
-                              #{b.id}{b.buttons.length > 0 && ` · ${b.buttons.length} button${b.buttons.length > 1 ? 's' : ''}`}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 text-center"><AudienceBadge audience={b.audience} isTest={b.is_test} /></td>
-                      <td className="px-3 py-3 text-center"><StatusBadge status={b.status} unsent={!!b.unsent_at} /></td>
-                      <td className="px-3 py-3">
-                        <ProgressBar sent={b.sent} failed={b.failed} total={b.total} compact />
-                        <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-                          <span className="font-semibold text-green-600">{b.sent}</span>/{b.total} sent
-                          {b.failed > 0 && <> · <span className="font-semibold text-red-600">{b.failed}</span> failed</>}
-                          {b.pending > 0 && <> · {b.pending} pending</>}
-                        </p>
-                      </td>
-                      <td className="px-3 py-3 text-xs text-slate-600">
-                        <p>{fmtDateTime(b.created_at)}</p>
-                        <p className="text-slate-400">by {b.created_by || '—'}</p>
-                      </td>
-                      <td className="px-3 py-3 text-center">
-                        <button
-                          onClick={(e) => { e.stopPropagation(); setDetailId(b.id) }}
-                          className="rounded-lg bg-blue-50 p-1.5 text-blue-600 transition-colors hover:bg-blue-700 hover:text-white"
-                          title="View details"
-                        >
-                          <EyeIcon className="h-4 w-4" />
-                        </button>
-                      </td>
+                    <tr key={b.id} className="group/row cursor-pointer hover:bg-slate-50/70" onClick={() => setDetailId(b.id)}>
+                      {columns.map((column) => {
+                        return (
+                          <td
+                            key={column.key}
+                            style={pinnedCellStyle(column.key)}
+                            className={`px-3 py-3 border-b border-slate-100 group-hover/row:bg-slate-50 ${column.wrap ? '' : 'whitespace-nowrap'} ${alignClass(column.align)} ${pinnedBodyClass(column.key)} ${column.key === 'actions' ? pinnedColumnClasses.actionsBodyPlain : ''}`}
+                          >
+                            {renderCell(column, b)}
+                          </td>
+                        )
+                      })}
                     </tr>
                   ))}
                 </tbody>

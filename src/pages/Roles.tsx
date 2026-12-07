@@ -4,7 +4,9 @@ import { motion } from 'framer-motion'
 import { PlusIcon, MagnifyingGlassIcon, ArrowPathIcon } from '@heroicons/react/24/outline'
 import { ShieldCheckIcon } from '@heroicons/react/24/solid'
 import { roleService } from '../services/roleService'
-import RoleTable from '../components/RoleTable'
+import RoleTable, { ROLE_COLUMNS } from '../components/RoleTable'
+import ColumnManager from '../components/ColumnManager'
+import { useColumnSettings } from '../hooks/useColumnSettings'
 import RoleModal from '../components/RoleModal'
 import ConfirmationDialog from '../components/ui/ConfirmationDialog'
 import { Role, CreateRoleData, UpdateRoleData } from '../types'
@@ -21,6 +23,8 @@ const Roles: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('')
   const [itemsPerPage, setItemsPerPage] = useState(10)
   const [currentPage, setCurrentPage] = useState(1)
+  // Show/hide, order and pin state for the table columns (persisted per browser)
+  const columnSettings = useColumnSettings('roles.table.columns.v2', ROLE_COLUMNS)
   const [deleteConfirmation, setDeleteConfirmation] = useState<{
     isOpen: boolean
     roleId: number | null
@@ -289,8 +293,11 @@ const Roles: React.FC = () => {
             isLoading={isLoading}
             onEdit={handleEditRole}
             onDelete={handleDeleteRole}
+            visibleColumns={columnSettings.visibleKeys}
+            pinnedColumns={columnSettings.pinnedKeys}
             topContent={
               <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 w-full sm:w-auto">
                 <div className="relative w-full sm:w-72">
                   <input
                     type="text"
@@ -300,6 +307,8 @@ const Roles: React.FC = () => {
                     className="w-full pl-9 pr-4 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-300 focus:border-blue-300 text-sm bg-white text-slate-900 placeholder-slate-400"
                   />
                   <MagnifyingGlassIcon className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                </div>
+                <ColumnManager settings={columnSettings} />
                 </div>
 
                 <div className="flex items-center gap-3 ml-auto">
