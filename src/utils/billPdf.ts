@@ -68,6 +68,12 @@ const fmt = (n: any): string => {
   }).format(v)
 }
 
+// A charge: always rendered with a leading minus sign, e.g. 1,320 -> "-1,320.00"
+const fmtCharge = (n: any): string => {
+  const v = typeof n === 'number' ? n : parseFloat(String(n ?? 0))
+  return `-${fmt(Number.isFinite(v) ? Math.abs(v) : 0)}`
+}
+
 const fmtDateCell = (s: string): string => {
   if (!s) return ''
   const m = String(s).match(
@@ -165,8 +171,8 @@ export const generateBillPdf = (
     body: [
       [
         { content: fmt(user.TotalGrossAmount), styles: { textColor: signedColor(user.TotalGrossAmount) } },
-        // Brokerage is always a charge, so it is always shown in red
-        { content: fmt(user.TotalBrokerage), styles: { textColor: RED } },
+        // Brokerage is always a charge, so it is shown in red with a leading minus sign
+        { content: fmtCharge(user.TotalBrokerage), styles: { textColor: RED } },
         { content: fmt(user.TotalNetAmount), styles: { textColor: signedColor(user.TotalNetAmount) } },
       ],
     ],
