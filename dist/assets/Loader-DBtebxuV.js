@@ -1,2 +1,0 @@
-import{j as e}from"./index-TG6j1ESY.js";const a=({label:s,size:t=40,fullScreen:r=!1,className:i=""})=>{const l=e.jsxs("div",{className:"flex flex-col items-center justify-center gap-3",children:[e.jsx("div",{className:"rounded-full border-4 border-blue-200 border-t-blue-600 animate-spin",style:{width:t,height:t}}),s&&e.jsx("p",{className:"text-sm font-medium text-slate-500",children:s})]});return e.jsx("div",{className:`flex w-full items-center justify-center ${r?"min-h-[60vh]":"py-16"} ${i}`,children:l})};export{a as L};
-//# sourceMappingURL=Loader-DBtebxuV.js.map

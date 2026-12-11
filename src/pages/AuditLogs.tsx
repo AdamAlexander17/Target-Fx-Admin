@@ -30,7 +30,7 @@ const AuditLogs: React.FC = () => {
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [searchTerm, setSearchTerm] = useState('')
   // Show/hide, order and pin state for the table columns (persisted per browser)
-  const columnSettings = useColumnSettings('audit-logs.table.columns.v2', AUDIT_LOG_COLUMNS)
+  const columnSettings = useColumnSettings('audit-logs.table.columns.v3', AUDIT_LOG_COLUMNS)
   const [showFilters, setShowFilters] = useState(false)
   const [actionFilter, setActionFilter] = useState('')
   const [tableFilter, setTableFilter] = useState('')
@@ -72,6 +72,10 @@ const AuditLogs: React.FC = () => {
         log.table_name?.toLowerCase() || '',
         log.ip_address?.toLowerCase() || '',
         log.record_id?.toString() || '',
+        log.broker_id?.toString() || '',
+        log.broker_username?.toLowerCase() || '',
+        log.client_login?.toString() || '',
+        log.category?.toLowerCase() || '',
         log.id?.toString() || '',
         JSON.stringify(log.new_values || {}).toLowerCase(),
         JSON.stringify(log.old_values || {}).toLowerCase(),

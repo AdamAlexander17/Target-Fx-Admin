@@ -322,6 +322,15 @@ export interface AuditLog {
  old_values?: Record<string, any>
  new_values?: Record<string, any>
  user_email?: string
+ /** Broker the entry belongs to (same as record_id for broker-table entries). */
+ broker_id?: number | null
+ broker_username?: string | null
+ /** e.g. "security", "money" */
+ category?: string | null
+ /** MT5 client login the action was performed on, if any. */
+ client_login?: number | null
+ /** Unix seconds */
+ timestamp?: number | null
 }
 
 export interface AuditLogsResponse {
